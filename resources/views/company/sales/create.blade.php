@@ -79,9 +79,9 @@
                 </div>
 
                 <div class="row mb-3 align-items-end">
-                    <div class="col-md-2" id="opening_cash_container" style="display:none;">
-                        <label id="advance_cash_balance_label">Opening Balance Credit</label>
-                        <input type="text" class="form-control" id="advance_cash_balance" value="0.00" readonly>
+                    <div class="col-md-2" id="available_cash_container" style="display:none;">
+                        <label id="available_cash_balance_label">Cash Balance After Sale</label>
+                        <input type="text" class="form-control" id="available_cash_balance" value="0.00" readonly>
                     </div>
                     <div class="col-md-2">
                         <label id="advance_silver_balance_label">Metal Fine Balance Credit</label>
@@ -91,30 +91,11 @@
                         <label id="advance_silver_used_label">Metal Used (Fine Wt)</label>
                         <input type="text" class="form-control" id="advance_silver_used" value="0.000" readonly>
                     </div>
-                    <div class="col-md-3">
+                    <div class="col-md-2">
                         <label id="advance_silver_after_label">Metal Balance After Use Credit</label>
                         <input type="text" class="form-control" id="advance_silver_after" value="0.000" readonly>
                     </div>
-                    <div class="col-md-3">
-                        <label>Payment Adjustment</label>
-                        <div class="fine-adjust-control">
-                            <div class="fine-adjust-main">
-                                <input type="hidden" name="use_silver_balance" value="0">
-                                <input type="checkbox"
-                                       class="form-check-input"
-                                       id="use_silver_balance"
-                                       name="use_silver_balance"
-                                       value="1"
-                                       {{ old('use_silver_balance', !empty($sale) ? (bool) ($sale->use_silver_balance ?? false) : false) ? 'checked' : '' }}>
-                                <label class="fine-adjust-label" for="use_silver_balance">
-                                    Payment adjustment
-                                </label>
-                            </div>
-                            <div class="fine-adjust-help">
-                                Adjust received payments and metal weight. Any unpaid amount or metal shortage remains debit.
-                            </div>
-                        </div>
-                    </div>
+                    <input type="checkbox" id="use_silver_balance" name="use_silver_balance" value="1" checked hidden>
                 </div>
 
                 <div class="row mb-3">
@@ -995,10 +976,12 @@ $(function () {
     let salePriceMode = $('input[name="price_mode"]:checked').val() || 'sale';
     const existingSaleAdvanceUsage = @json($saleAdvanceUsage ?? []);
     const existingSaleCustomerId = '{{ !empty($sale) ? (int)($sale->customer_id ?? 0) : 0 }}';
+    const existingSalePending = {{ !empty($sale) ? max(0, (float) ($sale->net_total ?? 0) - $sale->appliedReceivedAmount()) : 0 }};
     const currentSaleId = '{{ !empty($sale) ? (int)($sale->id ?? 0) : 0 }}';
     const existingRefundPaid = {{ !empty($sale) ? (float)($sale->paid_amount ?? 0) : 0 }};
     const selectedRows = {};
     let advanceCashBalance = 0;
+    let advanceCashNetBalance = 0;
     let advanceGoldBalance = 0;
     let advanceBalancesLoaded = false;
     let advanceSilverBalance = 0;
@@ -1135,15 +1118,16 @@ $(function () {
         if (!customerId) {
             advanceBalancesLoaded = true;
             advanceCashBalance = 0;
+            advanceCashNetBalance = 0;
             advanceGoldBalance = 0;
             advanceSilverBalance = 0;
             advanceOtherBalance = 0;
-            $('#advance_cash_balance_label').text('Opening Balance Credit');
             $('#advance_silver_balance_label').text('Metal Fine Balance Credit');
             $('#advance_silver_used_label').text('Metal Used (Fine Wt)');
             $('#advance_silver_after_label').text('Metal Balance After Use Credit');
-            $('#advance_cash_balance').val('0.00');
-            $('#opening_cash_container').hide();
+            $('#available_cash_balance_label').text('Cash Balance After Sale');
+            $('#available_cash_balance').val('0.00');
+            $('#available_cash_container').hide();
             $('#advance_silver_balance').val('0.000');
             recalcTotals();
             return;
@@ -1154,28 +1138,27 @@ $(function () {
             advanceBalancesLoaded = true;
             advanceCashBalance = toNum(resp.cash || 0) + (existingSaleCustomerId && String(customerId) === String(existingSaleCustomerId) ? toNum(existingSaleAdvanceUsage.cash_used || 0) : 0);
             const isOriginalSaleCustomer = existingSaleCustomerId && String(customerId) === String(existingSaleCustomerId);
+            advanceCashNetBalance = toNum(resp.net_cash_balance ?? resp.cash ?? 0)
+                + (isOriginalSaleCustomer ? toNum(existingSaleAdvanceUsage.cash_used || 0) + existingSalePending : 0);
             advanceGoldBalance = toNum(resp.gold || 0) + (isOriginalSaleCustomer ? toNum(existingSaleAdvanceUsage.gold_used || 0) : 0);
             advanceSilverBalance = toNum(resp.silver || 0) + (isOriginalSaleCustomer ? toNum(existingSaleAdvanceUsage.silver_used || 0) : 0);
             advanceOtherBalance = toNum(resp.other || 0) + (isOriginalSaleCustomer ? toNum(existingSaleAdvanceUsage.other_used || 0) : 0);
-            const openingCash = toNum(resp.opening_cash || 0);
-            const cashType = openingCash >= 0 ? 'Credit' : 'Debit';
-            $('#opening_cash_container').toggle(Math.abs(openingCash) > 0.000001);
-            $('#advance_cash_balance_label').text('Opening Balance ' + cashType);
-            $('#advance_cash_balance').val(nfix(Math.abs(openingCash), 2));
+            $('#available_cash_container').show();
             recalcTotals();
         }).fail(function() {
             if (String($('#customerSelect').val()) !== String(customerId)) return;
             advanceBalancesLoaded = true;
             advanceCashBalance = 0;
+            advanceCashNetBalance = 0;
             advanceGoldBalance = 0;
             advanceSilverBalance = 0;
             advanceOtherBalance = 0;
-            $('#advance_cash_balance_label').text('Opening Balance Credit');
             $('#advance_silver_balance_label').text('Metal Fine Balance Credit');
             $('#advance_silver_used_label').text('Metal Used (Fine Wt)');
             $('#advance_silver_after_label').text('Metal Balance After Use Credit');
-            $('#advance_cash_balance').val('0.00');
-            $('#opening_cash_container').hide();
+            $('#available_cash_balance_label').text('Cash Balance After Sale');
+            $('#available_cash_balance').val('0.00');
+            $('#available_cash_container').hide();
             $('#advance_silver_balance').val('0.000');
             recalcTotals();
         });
@@ -1659,7 +1642,6 @@ $(function () {
     }
 
     function recalcTotals() {
-        updatePaymentAdjustmentAvailability();
         let totalAmount = 0;
         let totalGross = 0;
         let totalOther = 0;
@@ -1735,7 +1717,6 @@ $(function () {
     }
 
     function recalcPendingAmount() {
-        updatePaymentAdjustmentAvailability();
         const netTotal = calculateCashPayableTotal();
         const received = toNum($('#received_amount').val() || 0);
         const additional = toNum($('#additional_received_amount').val() || 0);
@@ -1743,6 +1724,9 @@ $(function () {
         const cashUsed = $('#use_silver_balance').is(':checked') ? Math.min(Math.max(0, advanceCashBalance), Math.max(0, netTotal - effectiveReceived)) : 0;
         const pendingBeforeAdditional = Math.max(0, netTotal - effectiveReceived - cashUsed);
         const pending = Math.max(0, pendingBeforeAdditional - ($('#use_silver_balance').is(':checked') ? additional : 0));
+        const cashBalanceAfterSale = advanceCashNetBalance - (netTotal - effectiveReceived - additional);
+        $('#available_cash_balance_label').text('Cash Balance After Sale ' + (cashBalanceAfterSale >= 0 ? 'Credit' : 'Debit'));
+        $('#available_cash_balance').val(nfix(Math.abs(cashBalanceAfterSale), 2));
         $('#pending_amount_display').val(nfix(pending, 2));
         $('#cash_advance_applied').text(nfix(cashUsed, 2));
         $('#saleTotalAmount').text(nfix(netTotal, 2));
@@ -2525,23 +2509,7 @@ $(function () {
         ensureGridSearchRow();
     });
 
-    function updatePaymentAdjustmentAvailability() {
-        const hasReceived = toNum($('#received_amount').val()) + toNum($('#additional_received_amount').val()) > 0;
-        const hasFineCredit = advanceBalancesLoaded && [advanceGoldBalance, advanceSilverBalance, advanceOtherBalance].some(balance => balance > 0);
-        const canAdjust = hasReceived || hasFineCredit;
-        const $adjustment = $('#use_silver_balance');
-        $adjustment.prop('disabled', !canAdjust);
-        // Preserve the saved choice until the customer's credit has loaded.
-        if (!canAdjust && advanceBalancesLoaded) $adjustment.prop('checked', false);
-    }
-
     $('#received_amount, #additional_received_amount').on('input change', function () {
-        updatePaymentAdjustmentAvailability();
-        recalcTotals();
-    });
-    $('#use_silver_balance').on('change', function () {
-        updatePaymentAdjustmentAvailability();
-        updateSilverPreview();
         recalcTotals();
     });
 

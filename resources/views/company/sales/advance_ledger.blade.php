@@ -30,25 +30,25 @@
             </form>
 
             <div class="row g-2 mb-4">
-                <div class="col-md-3" id="cashBalanceCard">
+                <div class="col-6 col-xl" id="cashBalanceCard">
                     <div class="balance-card">
                         <small id="cashBalanceLabel">Cash Balance Credit</small>
                         <h5 class="mb-0" id="cashBalance">{{ number_format(abs((float)($balance['cash_balance'] ?? 0)), 2) }}</h5>
                     </div>
                 </div>
-                <div class="col-md-3" id="goldBalanceCard">
+                <div class="col-6 col-xl" id="goldBalanceCard">
                     <div class="balance-card">
                         <small id="goldBalanceLabel">Gold Fine Balance Credit</small>
                         <h5 class="mb-0" id="goldBalance">{{ number_format(abs((float)data_get($balance, 'metal_balance.gold', 0)), 3) }}</h5>
                     </div>
                 </div>
-                <div class="col-md-3" id="silverBalanceCard">
+                <div class="col-6 col-xl" id="silverBalanceCard">
                     <div class="balance-card">
                         <small id="silverBalanceLabel">Silver Fine Balance Credit</small>
                         <h5 class="mb-0" id="silverBalance">{{ number_format(abs((float)data_get($balance, 'metal_balance.silver', 0)), 3) }}</h5>
                     </div>
                 </div>
-                <div class="col-md-3" id="otherBalanceCard">
+                <div class="col-6 col-xl" id="otherBalanceCard">
                     <div class="balance-card">
                         <small id="otherBalanceLabel">Other Metal Balance Credit</small>
                         <h5 class="mb-0" id="otherBalance">{{ number_format(abs((float)data_get($balance, 'metal_balance.other', 0)), 3) }}</h5>
@@ -550,7 +550,6 @@
 @push('scripts')
 <script>
 $(function () {
-    let availableCashRaw = 0;
     let availableMetal = { gold: 0, silver: 0, other: 0 };
     let advanceLedgerDt = null;
     let advanceLedgerRequestId = 0;
@@ -982,7 +981,6 @@ $(function () {
         const requestId = ++advanceLedgerRequestId;
         if (!customerId) {
             currentCustomerPdfKey = '';
-            availableCashRaw = 0;
             availableMetal = { gold: 0, silver: 0, other: 0 };
             setBal('#cashBalanceLabel', '#cashBalance', 'Cash Balance', 0, 2);
             setBal('#goldBalanceLabel', '#goldBalance', 'Gold Fine Balance', 0, 3);
@@ -1004,7 +1002,6 @@ $(function () {
 
                 const b = resp.balance || {};
                 const m = b.metal_balance || {};
-                availableCashRaw = parseFloat(b.cash_balance || 0);
                 availableMetal = {
                     gold: parseFloat(m.gold || 0),
                     silver: parseFloat(m.silver || 0),
@@ -1144,12 +1141,6 @@ $(function () {
             if (amt > availMetal) {
                 e.preventDefault();
                 alert('Fine weight exceeds available metal balance.');
-                return;
-            }
-        } else {
-            if (amt > availableCashRaw) {
-                e.preventDefault();
-                alert('Amount exceeds available cash advance balance.');
                 return;
             }
         }

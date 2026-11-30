@@ -1044,6 +1044,8 @@ Route::middleware(['auth', 'single.web.session', 'company.active', 'company.2fa'
             ->name('sales.advance.store');
         Route::post('/sales/advance-ledger/items', [CustomerAdvanceController::class, 'storeItems'])
             ->name('sales.advance.items.store');
+        Route::delete('/sales/advance-ledger/{id}', [CustomerAdvanceController::class, 'destroy'])
+            ->whereNumber('id')->name('sales.advance.destroy');
 
         Route::get('sales/{encryptedId}', [SaleController::class, 'show'])
             ->name('sales.show');

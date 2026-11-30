@@ -251,13 +251,13 @@ class CustomerController extends Controller
         return $request->validate([
             'name' => 'required|string|max:255',
             'category_person_id' => [
-                'nullable',
+                'required',
                 'integer',
                 Rule::exists('category_people', 'id')
                     ->where(fn ($q) => $q->where('company_id', $companyId)),
             ],
             'email' => [
-                'nullable',
+                'required',
                 'email',
                 'max:255',
                 Rule::unique('customers', 'email')

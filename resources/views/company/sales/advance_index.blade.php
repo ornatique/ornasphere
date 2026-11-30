@@ -38,6 +38,47 @@
                 </div>
             </form>
 
+            <div class="mb-4">
+                <h5>Opening Balance Entries</h5>
+                <p class="text-muted mb-2">These are brought-forward balances, not receive/purchase vouchers. Credit means the company owes the party; debit means the party owes the company.</p>
+                <div class="table-responsive">
+                    <table class="table table-bordered mb-0">
+                        <thead>
+                            <tr>
+                                <th>Date</th>
+                                <th>Party</th>
+                                <th>Balance Type</th>
+                                <th>Side</th>
+                                <th class="text-end">Amount / Weight</th>
+                                <th>Company / Branch</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            @forelse($openingBalances as $opening)
+                                @php
+                                    $asset = $opening->metal_type ?: 'cash';
+                                    $isCash = $asset === 'cash';
+                                    $in = (float) ($isCash ? $opening->cash_in : $opening->metal_in);
+                                    $out = (float) ($isCash ? $opening->cash_out : $opening->metal_out);
+                                    $isCredit = $in > 0;
+                                    $value = $isCredit ? $in : $out;
+                                @endphp
+                                <tr>
+                                    <td>{{ $opening->entry_date?->format('d-m-Y') ?? '-' }}</td>
+                                    <td>{{ $opening->customer?->name ?? '-' }}</td>
+                                    <td>{{ $isCash ? 'Cash (Rs)' : ucfirst($asset) . ' (g)' }}</td>
+                                    <td>{{ $isCredit ? 'Credit' : 'Debit' }}</td>
+                                    <td class="text-end">{{ number_format($value, $isCash ? 2 : 3) }}</td>
+                                    <td>{{ $companies[$opening->company_id]->name ?? '-' }}</td>
+                                </tr>
+                            @empty
+                                <tr><td colspan="6" class="text-center">No opening balance entries found for the selected companies.</td></tr>
+                            @endforelse
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+
             <div class="table-responsive advance-voucher-list-wrap">
                 <table class="table table-bordered mb-0" id="advanceVoucherTable">
                     <thead>
@@ -55,7 +96,7 @@
                             <th>Metal Out</th>
                             <th>Rate</th>
                             <th>Amount</th>
-                            <th>Company / Branch</th><th>PDF</th>
+                            <th>Company / Branch</th><th>PDF</th><th>Action</th>
                         </tr>
                     </thead>
                     <tbody></tbody>
@@ -141,8 +182,9 @@ $(function() {
             { data: 'metal_out', name: 'metal_out', className: 'text-end' },
             { data: 'rate', name: 'rate', className: 'text-end' },
             { data: 'amount', name: 'amount', className: 'text-end' },
-            { data: 'company_name', orderable: false, searchable: false },
-                { data: 'pdf', orderable: false, searchable: false }
+                { data: 'company_name', orderable: false, searchable: false },
+                { data: 'pdf', orderable: false, searchable: false },
+                { data: 'actions', orderable: false, searchable: false }
         ]
     });
 

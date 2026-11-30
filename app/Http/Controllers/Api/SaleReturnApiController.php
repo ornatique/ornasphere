@@ -258,6 +258,31 @@ class SaleReturnApiController extends Controller
             ] : null;
             $rowData['approval_item_id'] = $row->approval_item_id ?? optional($approvalItem)->id;
             $rowData['itemset_id'] = $row->itemset_id ?? optional($itemSet)->id;
+            // `qty` is the quantity on this return voucher. Partial approval
+            // returns split the original approval into returned and pending
+            // rows, so report the total approval and its remaining quantity
+            // explicitly for API clients.
+            if ($approvalItem) {
+                $approvalRowsQuery = ApprovalItem::query()
+                    ->where('approval_id', $approvalItem->approval_id);
+                if ($approvalItem->itemset_id) {
+                    $approvalRowsQuery->where('itemset_id', $approvalItem->itemset_id);
+                } else {
+                    $approvalRowsQuery->whereKey($approvalItem->id);
+                }
+                $approvalRows = $approvalRowsQuery->get();
+                $approvalQty = (int) $approvalRows->sum(
+                    fn ($approvalRow) => max(0, (int) ($approvalRow->qty ?? 0))
+                );
+                $availableToReturn = (int) $approvalRows->sum(
+                    fn ($approvalRow) => \App\Services\ApprovalItemAvailability::availableQuantity($approvalRow)
+                );
+
+                $rowData['return_qty'] = max(0, (int) ($row->qty ?? 0));
+                $rowData['approval_qty'] = $approvalQty;
+                $rowData['available_to_return'] = $availableToReturn;
+                $rowData['remaining_approval_qty'] = $availableToReturn;
+            }
             $rowData['item_id'] = optional($approvalItem)->item_id ?? optional($itemSet)->item_id ?? optional($item)->id;
             $rowData['qr_code'] = optional($approvalItem)->qr_code ?? optional($itemSet)->qr_code;
             $rowData['huid'] = optional($approvalItem)->huid ?? optional($itemSet)->HUID ?? null;
@@ -873,10 +898,14 @@ class SaleReturnApiController extends Controller
             'remove_items.*' => ['integer', 'distinct', 'min:1'],
             'approval_item_ids' => ['sometimes', 'array'],
             'approval_item_ids.*' => ['integer', 'distinct', 'min:1'],
+            'row_payloads' => ['sometimes', 'array'],
+            'row_payloads.*.id' => ['required_with:row_payloads', 'integer', 'min:1'],
+            'row_payloads.*.qty' => ['sometimes', 'integer', 'min:1'],
+            'row_payloads.*.total_amount' => ['sometimes', 'numeric', 'min:0'],
         ]);
 
         try {
-            $result = DB::transaction(function () use ($companyId, $id, $data) {
+            $result = DB::transaction(function () use ($companyId, $id, $data, $request) {
                 $return = SaleReturn::where('company_id', $companyId)
                     ->where('source_type', 'approval')->lockForUpdate()->findOrFail($id);
                 $rows = $return->items()->lockForUpdate()->get();
@@ -886,6 +915,7 @@ class SaleReturnApiController extends Controller
                 $selectedIds = array_key_exists('approval_item_ids', $data)
                     ? collect($data['approval_item_ids'])->map(fn ($v) => (int) $v)->unique()->values()
                     : null;
+                $rowPayloads = collect($data['row_payloads'] ?? [])->keyBy(fn ($row) => (int) ($row['id'] ?? $row['approval_item_id'] ?? 0));
                 $removeIds = collect($data['remove_items'] ?? [])->map(fn ($v) => (int) $v)->unique()->values();
                 $addedApprovalIds = collect();
                 if ($selectedIds !== null) {
@@ -944,7 +974,21 @@ class SaleReturnApiController extends Controller
                     $currentIds = $return->items()->pluck('approval_item_id')->filter()->map(fn ($v) => (int) $v);
                     $customerId = (int) (optional(ApprovalItem::whereIn('id', $currentIds)->first()?->approval)->customer_id ?? 0);
                     foreach ($selectedIds->diff($currentIds) as $approvalId) {
-                        $approvalItem = TransactionItemGuard::lockApprovalItemForReturn($companyId, (int) $approvalId);
+                        $payload = $rowPayloads->get((int) $approvalId, []);
+                        $deviceId = trim((string) ($request->input('device_id') ?: $request->header('X-Device-Id')));
+                        $voucherSessionId = trim((string) $request->input('voucher_session_id'));
+                        $cartQuery = ReturnCart::where('user_id', auth()->id())
+                            ->where('company_id', $companyId)
+                            ->where('approval_item_id', (int) $approvalId);
+                        if ($deviceId !== '') $cartQuery->where('device_id', $deviceId);
+                        if ($voucherSessionId !== '') $cartQuery->where('voucher_session_id', $voucherSessionId);
+                        $cartQty = Schema::hasColumn('return_carts', 'qty') ? $cartQuery->value('qty') : null;
+                        $requestedQty = (int) ($payload['qty'] ?? $cartQty ?? 0);
+                        $approvalItem = TransactionItemGuard::lockApprovalItemForReturn(
+                            $companyId,
+                            (int) $approvalId,
+                            $requestedQty > 0 ? $requestedQty : null
+                        );
                         if ($customerId && (int) $approvalItem->approval->customer_id !== $customerId) {
                             throw \Illuminate\Validation\ValidationException::withMessages(['approval_item_ids' => 'Added item must belong to the same customer.']);
                         }
@@ -953,15 +997,49 @@ class SaleReturnApiController extends Controller
                         }
                         $set = $approvalItem->itemSet ?? $approvalItem->legacyItemSet;
                         if (!$set) throw \Illuminate\Validation\ValidationException::withMessages(['approval_item_ids' => 'Approval item label was not found.']);
-                        $qty = max(1, (int) ($approvalItem->qty ?? 1));
+                        $originalQty = max(1, (int) ($approvalItem->qty ?? 1));
+                        $qty = $requestedQty > 0 ? $requestedQty : $originalQty;
+                        if ($qty > $originalQty) {
+                            throw \Illuminate\Validation\ValidationException::withMessages(['row_payloads' => 'Return quantity exceeds the pending approval quantity.']);
+                        }
+                        $ratio = $qty / $originalQty;
+                        $amount = isset($payload['total_amount'])
+                            ? (float) $payload['total_amount']
+                            : round((float) ($approvalItem->total_amount ?? 0) * $ratio, 2);
                         SaleReturnItem::create([
                             'sale_return_id' => $return->id,
                             'approval_item_id' => $approvalItem->id,
                             'itemset_id' => $set->id,
                             'qty' => $qty,
-                            'return_amount' => (float) ($approvalItem->total_amount ?? 0),
+                            'return_amount' => $amount,
                         ]);
-                        $approvalItem->update(['status' => 'returned']);
+
+                        $remainingQty = $originalQty - $qty;
+                        if ($remainingQty > 0) {
+                            $attributes = $approvalItem->getAttributes();
+                            unset($attributes['id'], $attributes['created_at'], $attributes['updated_at']);
+                            $quantityFields = [
+                                'gross_weight' => 3, 'other_weight' => 3, 'net_weight' => 3,
+                                'total_fine_weight' => 3, 'metal_amount' => 2, 'labour_amount' => 2,
+                                'other_amount' => 2, 'total_amount' => 2, 'sale_price' => 2,
+                            ];
+                            $remainder = $attributes;
+                            $remainder['qty'] = $remainingQty;
+                            $remainder['status'] = 'pending';
+                            $attributes['qty'] = $qty;
+                            $attributes['status'] = 'returned';
+                            foreach ($quantityFields as $field => $precision) {
+                                if (array_key_exists($field, $attributes) && $attributes[$field] !== null) {
+                                    $fullValue = (float) $attributes[$field];
+                                    $attributes[$field] = round($fullValue * $ratio, $precision);
+                                    $remainder[$field] = round($fullValue * ($remainingQty / $originalQty), $precision);
+                                }
+                            }
+                            $approvalItem->update(array_intersect_key($attributes, array_flip(array_merge(array_keys($quantityFields), ['qty', 'status']))));
+                            ApprovalItem::create($remainder);
+                        } else {
+                            $approvalItem->update(['status' => 'returned']);
+                        }
                         \App\Services\BatchInventory::restore($set, $qty);
                         $this->refreshApprovalStatus((int) $approvalItem->approval_id);
                         $addedApprovalIds->push((int) $approvalItem->id);
@@ -2493,16 +2571,11 @@ class SaleReturnApiController extends Controller
 
     private function returnedApprovalQuantity(ApprovalItem $approvalItem): int
     {
-        if (!Schema::hasColumn('sale_return_items', 'approval_item_id')) {
-            return 0;
-        }
-
-        $query = SaleReturnItem::where('approval_item_id', $approvalItem->id);
-        if (Schema::hasColumn('sale_return_items', 'qty')) {
-            return (int) $query->sum('qty');
-        }
-
-        return $query->exists() ? max(1, (int) ($approvalItem->qty ?? 1)) : 0;
+        // Use the same attribution rules as approval sales and reports. In
+        // particular, a partial return creates a pending sibling row with the
+        // same itemset; legacy return rows must not be counted against that
+        // remaining quantity a second time.
+        return \App\Services\ApprovalItemAvailability::returnedQuantity($approvalItem);
     }
 
     private function approvalReturnLockPayload(ApprovalItem $approvalItem, ReturnCart $cart): array

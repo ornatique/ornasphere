@@ -878,13 +878,6 @@ class ItemSetController extends Controller
 
         $printPages = $this->buildPrintPages($itemSets, $startPosition);
 
-        if ($labelFormat === 'double_details') {
-            return \Barryvdh\DomPDF\Facade\Pdf::loadView(
-                'company.item_sets.print_direct',
-                compact('itemSets', 'labelFormat', 'startPosition', 'printPages')
-            )->setPaper('a4', 'portrait')->stream('label-print-preview.pdf');
-        }
-
         return view('company.item_sets.print_preview', compact('company', 'itemSets', 'labelFormat', 'ids', 'startPosition', 'printPages'));
     }
 

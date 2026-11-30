@@ -284,7 +284,7 @@ class SaleController extends Controller
                 $pending = max(0, (float) ($row->net_total ?? 0) - $row->appliedReceivedAmount());
                 $fineWeight = (float) ($row->sum_fine_weight ?? 0);
                 $metalAmount = (float) ($row->sum_metal_amount ?? 0);
-                $metalDebit = (!(bool) ($row->use_silver_balance ?? false) && $metalAmount <= 0.000001) ? $fineWeight : 0;
+                $metalDebit = $metalAmount <= 0.000001 ? $fineWeight : 0;
 
                 return [
                     'id' => (int) $row->id,
@@ -301,7 +301,7 @@ class SaleController extends Controller
                     'metal_debit' => $metalDebit,
                 ];
             })
-            ->filter(fn($row) => (float) $row['pending_amount'] > 0.000001)
+            ->filter(fn($row) => (float) $row['pending_amount'] > 0.000001 || (float) $row['metal_debit'] > 0.000001)
             ->values();
     }
 
@@ -1012,7 +1012,7 @@ class SaleController extends Controller
                 'payment_mode' => $request->input('payment_mode'),
                 'payment_reference' => $request->input('payment_reference'),
                 'payment_note' => $request->input('payment_note'),
-                'use_silver_balance' => $request->boolean('use_silver_balance'),
+                'use_silver_balance' => true,
                 'show_previous_bills' => $request->boolean('show_previous_bills'),
                 'price_mode' => $priceMode,
                 'remarks'     => $request->input('voucher_remarks'),
@@ -1233,7 +1233,7 @@ class SaleController extends Controller
                 'payment_mode' => $request->input('payment_mode'),
                 'payment_reference' => $request->input('payment_reference'),
                 'payment_note' => $request->input('payment_note'),
-                'use_silver_balance' => $request->boolean('use_silver_balance'),
+                'use_silver_balance' => true,
                 'show_previous_bills' => $request->boolean('show_previous_bills'),
                 'price_mode' => $priceMode,
                 'remarks' => $request->input('voucher_remarks'),
@@ -2117,6 +2117,7 @@ class SaleController extends Controller
             return response()->json([
                 'success' => true,
                 'cash' => 0,
+                'net_cash_balance' => 0,
                 'silver' => 0,
                 'gold' => 0,
                 'other' => 0,
@@ -2124,10 +2125,16 @@ class SaleController extends Controller
         }
 
         $summary = $this->getAdvanceSummary($company->id, $customerId);
+        $pendingSales = Sale::where('company_id', $company->id)
+            ->where('customer_id', $customerId)
+            ->get(['net_total', 'received_amount', 'paid_amount'])
+            ->sum(fn (Sale $sale) => max(0, (float) ($sale->net_total ?? 0) - $sale->appliedReceivedAmount()));
+        $netCashBalance = (float) ($summary['cash'] ?? 0) - (float) $pendingSales;
         return response()->json([
             'success' => true,
             'opening_cash' => app(\App\Services\PersonOpeningBalance::class)->cashBalance((int) $company->id, $customerId),
             'cash' => (float) ($summary['cash'] ?? 0),
+            'net_cash_balance' => round($netCashBalance, 2),
             'silver' => (float) ($summary['silver'] ?? 0),
             'gold' => (float) ($summary['gold'] ?? 0),
             'other' => (float) ($summary['other'] ?? 0),
