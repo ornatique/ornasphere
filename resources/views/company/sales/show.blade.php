@@ -23,7 +23,8 @@
                     $received = (float) ($sale->received_amount ?? 0);
                     $refundPaid = (float) ($sale->paid_amount ?? 0);
                     $effectiveReceived = $sale->appliedReceivedAmount();
-                    $pending = max(0, (float) ($cashPayableTotal ?? $sale->net_total ?? 0) - $effectiveReceived);
+                    $cashCreditApplied = (float) ($saleAdvanceUsage['cash_used'] ?? 0);
+                    $pending = max(0, (float) ($cashPayableTotal ?? $sale->net_total ?? 0) - $effectiveReceived - $cashCreditApplied);
                 @endphp
                 <div class="col-md-3"><strong>Received:</strong> {{ number_format($received, 2) }}</div>
                 <div class="col-md-3"><strong>Refund Paid:</strong> {{ number_format($refundPaid, 2) }}</div>
@@ -31,7 +32,9 @@
                 <div class="col-md-3"><strong>Mode:</strong> {{ $sale->payment_mode ?? '-' }}</div>
             </div>
             <div class="row mb-3">
-                <div class="col-md-3"><strong>Advance Cash:</strong> {{ number_format((float)($advanceSummary['cash'] ?? 0), 2) }}</div>
+                <div class="col-md-3"><strong>Cash Credit Applied:</strong> {{ number_format($cashCreditApplied, 2) }}</div>
+                <div class="col-md-3"><strong>Fine Metal Credit Applied:</strong> {{ number_format((float) ($saleAdvanceUsage['gold_used'] ?? 0) + (float) ($saleAdvanceUsage['silver_used'] ?? 0) + (float) ($saleAdvanceUsage['other_used'] ?? 0), 3) }} g</div>
+                <div class="col-md-3"><strong>Advance Cash Balance:</strong> {{ number_format((float)($advanceSummary['cash'] ?? 0), 2) }}</div>
                 <div class="col-md-3"><strong>Advance Gold (Fine):</strong> {{ number_format((float)($advanceSummary['gold'] ?? 0), 3) }}</div>
                 @php
                     $silverUsed = (float)($saleAdvanceUsage['silver_used'] ?? 0);

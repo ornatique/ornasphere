@@ -196,21 +196,29 @@ class SaleApiController extends Controller
     {
         $companyId = \App\Services\CompanyBranches::apiManagementCompanyId($request);
 
+        $pendingByCustomer = Sale::where('company_id', $companyId)
+            ->get(['customer_id', 'net_total', 'received_amount', 'paid_amount'])
+            ->groupBy('customer_id')
+            ->map(fn ($sales) => $sales->sum(fn (Sale $sale) => max(0, (float) ($sale->net_total ?? 0) - $sale->appliedReceivedAmount())));
+
         $customers = Customer::where('company_id', $companyId)
             ->where('is_active', 1)
             ->saleParties()
             ->orderBy('name')
             ->get()
-            ->map(function ($customer) use ($companyId) {
+            ->map(function ($customer) use ($companyId, $pendingByCustomer) {
                 $summary = $this->getAdvanceSummary($companyId, (int) $customer->id);
-                $cash = (float) ($summary['cash'] ?? 0);
+                $ledgerCash = (float) ($summary['cash'] ?? 0);
+                $cash = round($ledgerCash - (float) ($pendingByCustomer[$customer->id] ?? 0), 2);
                 $gold = (float) ($summary['gold'] ?? 0);
                 $silver = (float) ($summary['silver'] ?? 0);
                 $other = (float) ($summary['other'] ?? 0);
+                $openingBalance = app(\App\Services\PersonOpeningBalance::class)->read($customer);
 
                 $row = $customer->toArray();
                 $row['advance'] = [
                     'cash' => $this->formatAdvanceBalance($cash, 2, 'Advance Cash Balance'),
+                    'opening_balance' => $openingBalance,
                     'gold' => $this->formatAdvanceBalance($gold, 3, 'Gold Fine Balance'),
                     'silver' => array_merge(
                         $this->formatAdvanceBalance($silver, 3, 'Silver Fine Balance'),
@@ -230,7 +238,15 @@ class SaleApiController extends Controller
                 $row['advance_cash_balance'] = $cash;
                 $row['advance_cash_balance_display'] = round(abs($cash), 2);
                 $row['advance_cash_balance_type'] = $cash >= 0 ? 'Credit' : 'Debit';
-                $row['advance_cash_balance_label'] = 'Advance Cash Balance ' . $row['advance_cash_balance_type'];
+                $row['advance_cash_balance_label'] = 'Cash Balance ' . $row['advance_cash_balance_type'];
+                $row['cash_account_balance'] = $cash;
+                $row['cash_account_balance_display'] = round(abs($cash), 2);
+                $row['cash_account_balance_type'] = $cash >= 0 ? 'Credit' : 'Debit';
+                $row['cash_account_balance_label'] = 'Cash Balance ' . $row['cash_account_balance_type'];
+                $row['opening_cash_balance'] = (float) ($openingBalance['cash'] ?? 0)
+                    * (($openingBalance['cash_side'] ?? 'dr') === 'cr' ? 1 : -1);
+                $row['opening_cash_balance_display'] = round(abs($row['opening_cash_balance']), 2);
+                $row['opening_cash_balance_type'] = $row['opening_cash_balance'] >= 0 ? 'Credit' : 'Debit';
                 $row['advance_gold_fine_balance'] = $gold;
                 $row['advance_gold_fine_balance_display'] = round(abs($gold), 3);
                 $row['advance_gold_fine_balance_type'] = $gold >= 0 ? 'Credit' : 'Debit';
@@ -1229,7 +1245,7 @@ class SaleApiController extends Controller
                 'payment_mode' => $request->input('payment_mode'),
                 'payment_reference' => $request->input('payment_reference'),
                 'payment_note' => $request->input('payment_note'),
-                'use_silver_balance' => $request->boolean('use_silver_balance'),
+                'use_silver_balance' => true,
                 'show_previous_bills' => $request->boolean('show_previous_bills'),
                 'price_mode' => $priceMode,
                 'employee_id' => $user->id,
@@ -1778,7 +1794,7 @@ class SaleApiController extends Controller
                 'payment_mode' => $request->input('payment_mode'),
                 'payment_reference' => $request->input('payment_reference'),
                 'payment_note' => $request->input('payment_note'),
-                'use_silver_balance' => $request->boolean('use_silver_balance'),
+                'use_silver_balance' => true,
                 'show_previous_bills' => $request->boolean('show_previous_bills'),
                 'price_mode' => $priceMode,
                 'employee_id' => $user->id,
@@ -2148,9 +2164,7 @@ class SaleApiController extends Controller
                 'show_previous_bills' => $request->has('show_previous_bills')
                     ? $request->boolean('show_previous_bills')
                     : (bool) $sale->show_previous_bills,
-                'use_silver_balance' => $request->has('use_silver_balance')
-                    ? $request->boolean('use_silver_balance')
-                    : (bool) ($sale->use_silver_balance ?? false),
+                'use_silver_balance' => true,
             ]);
 
             if ($additionalReceived > 0) {
@@ -2879,6 +2893,11 @@ class SaleApiController extends Controller
         $silverClosing = (float) ($summary['silver'] ?? 0);
         $silverOpening = $silverClosing + $silverUsed;
         $silverRequired = (float) ($required['silver'] ?? 0);
+        $pendingSales = Sale::where('company_id', $companyId)
+            ->where('customer_id', (int) ($sale->customer_id ?? 0))
+            ->get(['net_total', 'received_amount', 'paid_amount'])
+            ->sum(fn (Sale $pendingSale) => max(0, (float) ($pendingSale->net_total ?? 0) - $pendingSale->appliedReceivedAmount()));
+        $netCashBalance = (float) ($summary['cash'] ?? 0) - (float) $pendingSales;
 
         return [
             'cash_used' => (float) ($usage['cash_used'] ?? 0),
@@ -2897,7 +2916,10 @@ class SaleApiController extends Controller
             'silver_closing' => round($silverClosing, 3),
             'silver_debit' => round(max(0, -$silverClosing), 3),
             'silver_credit' => round(max(0, $silverClosing), 3),
-            'cash_balance' => round((float) ($summary['cash'] ?? 0), 2),
+            'cash_balance' => round($netCashBalance, 2),
+            'cash_balance_type' => $netCashBalance >= 0 ? 'Credit' : 'Debit',
+            'cash_balance_display' => round(abs($netCashBalance), 2),
+            'cash_balance_label' => 'Cash Balance ' . ($netCashBalance >= 0 ? 'Credit' : 'Debit'),
             'cash_payable_total' => round((float) ($sale->net_total ?? 0), 2),
             'cash_pending' => round(max(0, (float) ($sale->net_total ?? 0) - ($sale->appliedReceivedAmount())), 2),
         ];
@@ -3122,7 +3144,7 @@ class SaleApiController extends Controller
                 $pending = max(0, (float) ($row->net_total ?? 0) - $row->appliedReceivedAmount());
                 $fineWeight = (float) ($row->sum_fine_weight ?? 0);
                 $metalAmount = (float) ($row->sum_metal_amount ?? 0);
-                $metalDebit = (!(bool) ($row->use_silver_balance ?? false) && $metalAmount <= 0.000001) ? $fineWeight : 0;
+                $metalDebit = $metalAmount <= 0.000001 ? $fineWeight : 0;
 
                 return [
                     'id' => (int) $row->id,
@@ -3139,7 +3161,7 @@ class SaleApiController extends Controller
                     'metal_debit' => $metalDebit,
                 ];
             })
-            ->filter(fn($row) => (float) $row['pending_amount'] > 0.000001)
+            ->filter(fn($row) => (float) $row['pending_amount'] > 0.000001 || (float) $row['metal_debit'] > 0.000001)
             ->values();
     }
 

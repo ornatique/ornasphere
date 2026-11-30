@@ -480,8 +480,10 @@ Route::middleware(['auth:sanctum', 'single.api.token', 'company.active', 'worker
     Route::get('/sales/advance-ledger/customers', [CustomerAdvanceApiController::class, 'customers']);
     Route::get('/sales/advance-ledger/summary', [CustomerAdvanceApiController::class, 'summary']);
     Route::get('/sales/advance-ledger/entries', [CustomerAdvanceApiController::class, 'entries']);
+    Route::delete('/sales/advance-ledger/opening-balances/{id}', [CustomerAdvanceApiController::class, 'deleteOpeningBalance'])->whereNumber('id');
     Route::post('/sales/advance-ledger/entries', [CustomerAdvanceApiController::class, 'store']);
     Route::get('/sales/advance-ledger/vouchers', [CustomerAdvanceApiController::class, 'vouchers']);
+    Route::delete('/sales/advance-ledger/vouchers/{id}', [CustomerAdvanceApiController::class, 'deleteVoucher'])->whereNumber('id');
     Route::get('/sales/advance-ledger/vouchers/{id}', [CustomerAdvanceApiController::class, 'voucherShow'])->whereNumber('id');
     Route::get('/sales/advance-ledger/vouchers/{id}/pdf-url', [CustomerAdvanceApiController::class, 'voucherPdfUrl'])->whereNumber('id');
     Route::get('/sales/advance-ledger/vouchers/pdf/{id}', [CustomerAdvanceApiController::class, 'voucherPdf'])->whereNumber('id');

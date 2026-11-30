@@ -93,19 +93,9 @@ class TransactionItemGuard
 
         $approvedQuantity = max(1, (int) ($approvalItem->qty ?? 1));
         $requestedQuantity = max(1, (int) ($requestedQuantity ?? $approvedQuantity));
-        $returnedQuery = SaleReturnItem::query();
-        if (Schema::hasColumn('sale_return_items', 'approval_item_id')) {
-            $returnedQuery->where('approval_item_id', $approvalItem->id);
-        } elseif (Schema::hasColumn('sale_return_items', 'itemset_id')) {
-            $returnedQuery->where('itemset_id', $approvalItem->itemset_id);
-        } else {
-            $returnedQuery->whereRaw('1 = 0');
-        }
-        $returnedQuantity = Schema::hasColumn('sale_return_items', 'qty')
-            ? (int) $returnedQuery->sum('qty')
-            : ($returnedQuery->exists() ? $approvedQuantity : 0);
+        $returnedQuantity = ApprovalItemAvailability::returnedQuantity($approvalItem);
 
-        if ($returnedQuantity + $requestedQuantity > $approvedQuantity) {
+        if ($requestedQuantity > max(0, $approvedQuantity - $returnedQuantity)) {
             throw new \Exception('Return quantity exceeds the remaining pieces for this approval item.');
         }
 

@@ -8,6 +8,7 @@ use App\Models\Company;
 use App\Models\Customer;
 use App\Models\CustomerAdvanceLedger;
 use App\Models\CustomerAdvanceVoucher;
+use App\Models\Sale;
 use App\Models\SaleItem;
 use Barryvdh\DomPDF\Facade\Pdf;
 use Carbon\Carbon;
@@ -119,12 +120,32 @@ class CustomerAdvanceController extends Controller
                         . route('company.sales.advance.voucher.pdf', [$company->slug, Crypt::encryptString((string) $voucher->id)])
                         . '">PDF</a>';
                 })
-                ->rawColumns(['pdf'])
+                ->addColumn('actions', function ($voucher) use ($companies) {
+                    $company = $companies[$voucher->company_id];
+                    $url = route('company.sales.advance.destroy', [$company->slug, $voucher->id]);
+                    return '<form method="POST" action="' . e($url) . '" onsubmit="return confirm(\'Delete this voucher and reverse its linked party balance entries? This cannot be undone.\')">'
+                        . csrf_field() . method_field('DELETE')
+                        . '<button type="submit" class="btn btn-danger btn-sm">Delete</button></form>';
+                })
+                ->rawColumns(['pdf', 'actions'])
                 ;
             return \App\Services\SalesBranchExport::respond($table, $request, $companies, 'receive-purchase');
         }
 
-        return view('company.sales.advance_index', compact('company', 'customers'));
+        // Opening balances are ledger entries, not CustomerAdvanceVoucher
+        // records. Show them separately so they can be identified without
+        // presenting them as deletable receive/purchase vouchers.
+        $openingBalances = CustomerAdvanceLedger::with('customer')
+            ->whereIn('company_id', $companies->keys())
+            ->where('reference_type', 'person_opening')
+            ->whereColumn('reference_id', 'customer_id')
+            ->where(function ($query) {
+                $query->where('cash_in', '>', 0)->orWhere('cash_out', '>', 0)
+                    ->orWhere('metal_in', '>', 0)->orWhere('metal_out', '>', 0);
+            })
+            ->orderByDesc('entry_date')->orderByDesc('id')->get();
+
+        return view('company.sales.advance_index', compact('company', 'customers', 'openingBalances', 'companies'));
     }
 
     public function create(Request $request, $slug)
@@ -180,15 +201,6 @@ class CustomerAdvanceController extends Controller
         $rows = CustomerAdvanceLedger::with('customer')
             ->where('company_id', $company->id)
             ->where('customer_id', $customerId)
-            // Keep automatic sale settlements in the ledger for balance
-            // calculations, but don't show them as Receive / Return / Purchase
-            // vouchers in this page's activity table.
-            ->where(function ($query) {
-                $query->whereNotIn('entry_type', ['sale_adjust_cash', 'purchase_adjust_metal'])
-                    ->orWhereNull('reference_type')
-                    ->orWhere('reference_type', '!=', 'sale')
-                    ->orWhereNull('reference_id');
-            })
             ->latest('entry_date')
             ->latest('id')
             ->limit(200)
@@ -272,11 +284,6 @@ class CustomerAdvanceController extends Controller
             if ($amount <= 0 || $rate <= 0 || empty($metalType)) {
                 return back()->with('error', 'Amount, rate and metal type are required for conversion.');
             }
-            $balance = $this->getCustomerBalance($company->id, (int) $customer->id);
-            $availableCash = round((float) ($balance['cash_balance'] ?? 0), 2);
-            if (round($amount, 2) > $availableCash) {
-                return back()->with('error', 'Convert amount cannot be greater than available cash advance balance.');
-            }
             $cashOut = $amount;
             $metalIn = round($amount / $rate, 3);
             $fineWeight = 0;
@@ -304,7 +311,7 @@ class CustomerAdvanceController extends Controller
         }
 
         $balance = $this->getCustomerBalance($company->id, (int) $customer->id);
-        if ($cashOut > 0 && $cashOut > (float) ($balance['cash_balance'] ?? 0)) {
+        if ($entryType !== 'convert_to_metal' && $cashOut > 0 && $cashOut > (float) ($balance['cash_balance'] ?? 0)) {
             return back()->with('error', 'Insufficient cash advance balance.');
         }
         if ($metalOut > 0) {
@@ -427,6 +434,44 @@ class CustomerAdvanceController extends Controller
             ->with('success', 'Item details saved successfully.');
     }
 
+    public function destroy(Request $request, $slug, int $id)
+    {
+        $company = Company::where('slug', $slug)->firstOrFail();
+        $voucher = CustomerAdvanceVoucher::where('company_id', $company->id)->findOrFail($id);
+
+        if (\Illuminate\Support\Facades\Schema::hasTable('customer_order_vouchers')
+            && DB::table('customer_order_vouchers')->where('voucher_id', $voucher->id)->exists()) {
+            return redirect()->route('company.sales.advance.index', ['slug' => $slug])
+                ->with('error', 'This voucher is linked to a customer order. Unlink it from the order before deleting.');
+        }
+
+        $customerId = (int) $voucher->customer_id;
+        DB::transaction(function () use ($company, $voucher) {
+            $lockedVoucher = CustomerAdvanceVoucher::where('company_id', $company->id)
+                ->lockForUpdate()->findOrFail($voucher->id);
+
+            $linkedLedgerIds = CustomerAdvanceLedger::where('company_id', $company->id)
+                ->where('reference_type', 'customer_advance_voucher')
+                ->where('reference_id', $lockedVoucher->id)
+                ->pluck('id');
+            if ($lockedVoucher->ledger_id) {
+                $linkedLedgerIds->push((int) $lockedVoucher->ledger_id);
+            }
+
+            $lockedVoucher->items()->delete();
+            if ($linkedLedgerIds->isNotEmpty()) {
+                CustomerAdvanceLedger::where('company_id', $company->id)
+                    ->whereIn('id', $linkedLedgerIds->unique())
+                    ->delete();
+            }
+            $lockedVoucher->delete();
+        });
+
+        return redirect()->route('company.sales.advance.index', ['slug' => $slug])
+            ->with('selected_customer_id', $customerId)
+            ->with('success', 'Voucher deleted and its linked party balance entries reversed.');
+    }
+
     private function linkCustomerOrder(Request $request, Company $company, CustomerAdvanceVoucher $voucher): void
     {
         if (!$request->filled('order_id')) return;
@@ -522,8 +567,16 @@ class CustomerAdvanceController extends Controller
             ->groupBy('metal_type')
             ->pluck('bal', 'metal_type');
 
+        $grossPendingAmount = Sale::where('company_id', $companyId)
+            ->where('customer_id', $customerId)
+            ->get(['net_total', 'received_amount', 'paid_amount', 'use_silver_balance'])
+            ->sum(fn (Sale $sale) => max(0, (float) ($sale->net_total ?? 0) - $sale->appliedReceivedAmount()));
+        // Present the party's account as one signed cash balance. Sale
+        // receivables reduce credit and can make this balance a debit.
+        $netCashBalance = (float) $cash - (float) $grossPendingAmount;
+
         return [
-            'cash_balance' => (float) $cash,
+            'cash_balance' => round($netCashBalance, 2),
             'metal_balance' => [
                 'gold' => (float) ($metalRows['gold'] ?? 0),
                 'silver' => (float) ($metalRows['silver'] ?? 0),
@@ -732,6 +785,10 @@ class CustomerAdvanceController extends Controller
             ->where('metal_type', 'silver')
             ->where('reference_type', 'sale')
             ->whereNotNull('reference_id')
+            ->where(function ($query) {
+                $query->whereNull('remarks')
+                    ->orWhere('remarks', 'not like', 'Sale metal settlement (credit adjusted:%');
+            })
             ->get();
 
         foreach ($rows as $row) {

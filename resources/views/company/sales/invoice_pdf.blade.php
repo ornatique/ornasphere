@@ -346,7 +346,7 @@
         @if($showAmountAdjustment)
         <tr>
             <td>Amount Balance Adjustment: Yes</td>
-            <td colspan="2"><strong>Adjusted Amount:</strong> <span style="font-size:11px; font-weight:700; background:#eeeeee; padding:2px 3px;">Rs&nbsp;{{ number_format($receivedAmount, 2) }}</span></td>
+            <td colspan="2"><strong>Cash Credit Applied:</strong> <span style="font-size:11px; font-weight:700; background:#eeeeee; padding:2px 3px;">Rs&nbsp;{{ number_format($cashAdvanceApplied, 2) }}</span></td>
         </tr>
         @endif
         @if($actualFineAdjusted > 0.000001)

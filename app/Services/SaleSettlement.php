@@ -88,10 +88,6 @@ class SaleSettlement
         DB::transaction(function () use ($sale, $userId) {
             Customer::where('company_id',$sale->company_id)->whereKey($sale->customer_id)->lockForUpdate()->firstOrFail();
             $balances = $this->balancesBeforeSale($sale);
-            $hasFineCredit = collect(['gold', 'silver', 'other'])->contains(fn($metal) => ($balances[$metal] ?? 0) > 0);
-            if ((float) $sale->received_amount <= 0 && !$hasFineCredit && $sale->use_silver_balance) {
-                $sale->update(['use_silver_balance'=>false]);
-            }
             $result = $this->preview($sale);
             $base = CustomerAdvanceLedger::where('company_id',$sale->company_id)->where('reference_type','sale')->where('reference_id',$sale->id);
             $base->whereIn('entry_type',['purchase_adjust_metal','sale_adjust_cash'])->delete();

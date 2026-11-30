@@ -8,6 +8,7 @@ use App\Models\Company;
 use App\Models\Customer;
 use App\Models\CustomerAdvanceLedger;
 use App\Models\CustomerAdvanceVoucher;
+use App\Models\Sale;
 use Barryvdh\DomPDF\Facade\Pdf;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -54,6 +55,7 @@ class CustomerAdvanceApiController extends Controller
 
         $this->reconcileSaleSilverAdjustments($company->id, $customerId);
         $balance = $this->getCustomerBalance($company->id, $customerId);
+        $openingBalance = app(\App\Services\PersonOpeningBalance::class)->read($customer);
 
         return response()->json([
             'success' => true,
@@ -64,7 +66,7 @@ class CustomerAdvanceApiController extends Controller
                     'name' => (string) $customer->name,
                     'city' => (string) ($customer->city ?? ''),
                 ],
-                'balance' => $balance,
+                'balance' => array_merge($balance, ['opening_balance' => $openingBalance]),
             ],
         ]);
     }
@@ -105,6 +107,15 @@ class CustomerAdvanceApiController extends Controller
                 'entry_date_fmt' => optional($row->entry_date)->format('d-m-Y'),
                 'entry_datetime_fmt' => optional($row->created_at)->format('d-m-Y h:i A'),
                 'entry_type' => (string) $row->entry_type,
+                'entry_type_label' => $row->reference_type === 'person_opening'
+                    ? 'Opening Balance'
+                    : (($row->reference_type === 'sale' && $row->entry_type === 'sale_adjust_cash')
+                        ? 'Sale Cash Credit Applied'
+                        : (($row->reference_type === 'sale' && $row->entry_type === 'purchase_adjust_metal')
+                            ? 'Sale Fine Metal Credit Applied'
+                            : ucwords(str_replace('_', ' ', (string) $row->entry_type)))),
+                'reference_type' => (string) ($row->reference_type ?? ''),
+                'reference_id' => $row->reference_id === null ? null : (int) $row->reference_id,
                 'payment_mode' => (string) ($row->payment_mode ?? ''),
                 'cash_in' => (float) ($row->cash_in ?? 0),
                 'cash_out' => (float) ($row->cash_out ?? 0),
@@ -113,6 +124,9 @@ class CustomerAdvanceApiController extends Controller
                 'metal_out' => (float) ($row->metal_out ?? 0),
                 'rate' => (float) ($row->rate ?? 0),
                 'remarks' => (string) ($row->remarks ?? ''),
+                'balance_side' => $row->reference_type === 'person_opening'
+                    ? (((float) ($row->cash_in ?? 0) + (float) ($row->metal_in ?? 0)) > 0 ? 'credit' : 'debit')
+                    : null,
                 'created_at' => optional($row->created_at)->toDateTimeString(),
             ];
         })->values();
@@ -128,7 +142,158 @@ class CustomerAdvanceApiController extends Controller
                 'total' => $rows->total(),
             ],
             'data' => $data,
-            'balance' => $this->getCustomerBalance($company->id, $customerId),
+            'balance' => array_merge(
+                $this->getCustomerBalance($company->id, $customerId),
+                ['opening_balance' => app(\App\Services\PersonOpeningBalance::class)->read($customer)]
+            ),
+        ]);
+    }
+
+    public function deleteOpeningBalance(Request $request, int $id)
+    {
+        $company = $this->resolveCompany($request);
+        if (!$company) {
+            return response()->json(['success' => false, 'message' => 'Company not found.'], 404);
+        }
+
+        $entry = CustomerAdvanceLedger::query()
+            ->where('company_id', $company->id)
+            ->where('reference_type', 'person_opening')
+            ->whereColumn('reference_id', 'customer_id')
+            ->find($id);
+        if (!$entry) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Opening balance entry not found for this company.',
+            ], 404);
+        }
+
+        $customerId = (int) $entry->customer_id;
+        $deletedEntry = DB::transaction(function () use ($company, $id) {
+            $lockedEntry = CustomerAdvanceLedger::query()
+                ->where('company_id', $company->id)
+                ->where('reference_type', 'person_opening')
+                ->whereColumn('reference_id', 'customer_id')
+                ->lockForUpdate()
+                ->find($id);
+            if (!$lockedEntry) {
+                return null;
+            }
+
+            $snapshot = [
+                'id' => (int) $lockedEntry->id,
+                'customer_id' => (int) $lockedEntry->customer_id,
+                'entry_date' => optional($lockedEntry->entry_date)->format('Y-m-d'),
+                'metal_type' => (string) ($lockedEntry->metal_type ?? ''),
+                'cash_in' => (float) $lockedEntry->cash_in,
+                'cash_out' => (float) $lockedEntry->cash_out,
+                'metal_in' => (float) $lockedEntry->metal_in,
+                'metal_out' => (float) $lockedEntry->metal_out,
+            ];
+            $lockedEntry->delete();
+            return $snapshot;
+        });
+
+        if ($deletedEntry === null) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Opening balance entry was already deleted.',
+            ], 404);
+        }
+
+        $customer = $this->partyCustomersQuery((int) $company->id)->find($customerId);
+        return response()->json([
+            'success' => true,
+            'message' => 'Opening balance entry deleted successfully.',
+            'deleted_entry' => $deletedEntry,
+            'balance' => array_merge(
+                $this->getCustomerBalance((int) $company->id, $customerId),
+                ['opening_balance' => $customer
+                    ? app(\App\Services\PersonOpeningBalance::class)->read($customer)
+                    : null]
+            ),
+        ]);
+    }
+
+    public function deleteVoucher(Request $request, int $id)
+    {
+        $company = $this->resolveCompany($request);
+        if (!$company) {
+            return response()->json(['success' => false, 'message' => 'Company not found.'], 404);
+        }
+
+        $voucher = CustomerAdvanceVoucher::query()
+            ->where('company_id', $company->id)
+            ->find($id);
+        if (!$voucher) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Receive / Return / Purchase voucher not found for this company.',
+            ], 404);
+        }
+
+        if (\Illuminate\Support\Facades\Schema::hasTable('customer_order_vouchers')
+            && DB::table('customer_order_vouchers')->where('voucher_id', $voucher->id)->exists()) {
+            return response()->json([
+                'success' => false,
+                'message' => 'This voucher is linked to a customer order. Unlink it from the order before deleting.',
+            ], 409);
+        }
+
+        $customerId = (int) $voucher->customer_id;
+        $deletedVoucher = DB::transaction(function () use ($company, $id) {
+            $lockedVoucher = CustomerAdvanceVoucher::query()
+                ->where('company_id', $company->id)
+                ->lockForUpdate()
+                ->find($id);
+            if (!$lockedVoucher) {
+                return null;
+            }
+
+            $linkedLedgerIds = CustomerAdvanceLedger::query()
+                ->where('company_id', $company->id)
+                ->where('reference_type', 'customer_advance_voucher')
+                ->where('reference_id', $lockedVoucher->id)
+                ->pluck('id');
+            if ($lockedVoucher->ledger_id) {
+                $linkedLedgerIds->push((int) $lockedVoucher->ledger_id);
+            }
+
+            $snapshot = [
+                'id' => (int) $lockedVoucher->id,
+                'voucher_no' => (string) $lockedVoucher->voucher_no,
+                'customer_id' => (int) $lockedVoucher->customer_id,
+                'entry_type' => (string) $lockedVoucher->entry_type,
+            ];
+            $lockedVoucher->items()->delete();
+            if ($linkedLedgerIds->isNotEmpty()) {
+                CustomerAdvanceLedger::query()
+                    ->where('company_id', $company->id)
+                    ->whereIn('id', $linkedLedgerIds->unique())
+                    ->delete();
+            }
+            $lockedVoucher->delete();
+            return $snapshot;
+        });
+
+        if ($deletedVoucher === null) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Voucher was already deleted.',
+            ], 404);
+        }
+
+        $customer = $this->partyCustomersQuery((int) $company->id)->find($customerId);
+        return response()->json([
+            'success' => true,
+            'message' => 'Voucher deleted and its linked party balance entries reversed.',
+            'deleted_voucher' => $deletedVoucher,
+            'balance' => array_merge(
+                $this->getCustomerBalance((int) $company->id, $customerId),
+                ['opening_balance' => $customer
+                    ? app(\App\Services\PersonOpeningBalance::class)->read($customer)
+                    : null]
+            ),
         ]);
     }
 
@@ -172,6 +337,10 @@ class CustomerAdvanceApiController extends Controller
                 'customer_id' => (int) $request->query('customer_id', 0),
             ],
             'data' => $data,
+            'opening_balances' => $this->openingBalanceEntries(
+                $companies->keys()->all(),
+                (int) $request->query('customer_id', 0)
+            ),
             'selected_company_ids' => $companies->keys()->values(),
         ]);
     }
@@ -638,6 +807,11 @@ class CustomerAdvanceApiController extends Controller
             ->selectRaw('COALESCE(SUM(cash_in),0) - COALESCE(SUM(cash_out),0) as cash_balance')
             ->value('cash_balance');
 
+        $pendingSales = Sale::where('company_id', $companyId)
+            ->where('customer_id', $customerId)
+            ->get(['net_total', 'received_amount', 'paid_amount'])
+            ->sum(fn (Sale $sale) => max(0, (float) ($sale->net_total ?? 0) - $sale->appliedReceivedAmount()));
+
         $metalRows = DB::table('customer_advance_ledgers')
             ->where('company_id', $companyId)
             ->where('customer_id', $customerId)
@@ -647,13 +821,51 @@ class CustomerAdvanceApiController extends Controller
             ->pluck('bal', 'metal_type');
 
         return [
-            'cash_balance' => (float) $cash,
+            'cash_balance' => round((float) $cash - (float) $pendingSales, 2),
             'metal_balance' => [
                 'gold' => (float) ($metalRows['gold'] ?? 0),
                 'silver' => (float) ($metalRows['silver'] ?? 0),
                 'other' => (float) ($metalRows['other'] ?? 0),
             ],
         ];
+    }
+
+    private function openingBalanceEntries(array $companyIds, int $customerId = 0): array
+    {
+        return CustomerAdvanceLedger::with('customer')
+            ->whereIn('company_id', $companyIds)
+            ->where('reference_type', 'person_opening')
+            ->whereColumn('reference_id', 'customer_id')
+            ->when($customerId > 0, fn ($query) => $query->where('customer_id', $customerId))
+            ->where(function ($query) {
+                $query->where('cash_in', '>', 0)->orWhere('cash_out', '>', 0)
+                    ->orWhere('metal_in', '>', 0)->orWhere('metal_out', '>', 0);
+            })
+            ->orderByDesc('entry_date')->orderByDesc('id')->get()
+            ->map(function (CustomerAdvanceLedger $row) {
+                $isCash = empty($row->metal_type);
+                $in = (float) ($isCash ? $row->cash_in : $row->metal_in);
+                $out = (float) ($isCash ? $row->cash_out : $row->metal_out);
+                return [
+                    'id' => (int) $row->id,
+                    'company_id' => (int) $row->company_id,
+                    'customer_id' => (int) $row->customer_id,
+                    'party_name' => (string) (optional($row->customer)->name ?? ''),
+                    'entry_date' => optional($row->entry_date)->format('Y-m-d'),
+                    'entry_type' => 'opening_balance',
+                    'entry_type_label' => 'Opening Balance',
+                    'balance_type' => $isCash ? 'cash' : (string) $row->metal_type,
+                    'unit' => $isCash ? 'INR' : 'g',
+                    'side' => $in > 0 ? 'credit' : 'debit',
+                    'amount' => round($in > 0 ? $in : $out, $isCash ? 2 : 3),
+                    'cash_in' => (float) $row->cash_in,
+                    'cash_out' => (float) $row->cash_out,
+                    'metal_in' => (float) $row->metal_in,
+                    'metal_out' => (float) $row->metal_out,
+                    'metal_type' => (string) ($row->metal_type ?? ''),
+                    'remarks' => (string) ($row->remarks ?? 'Opening balance'),
+                ];
+            })->values()->all();
     }
 
     private function partyCustomersQuery(int $companyId)
@@ -738,6 +950,10 @@ class CustomerAdvanceApiController extends Controller
             ->where('metal_type', 'silver')
             ->where('reference_type', 'sale')
             ->whereNotNull('reference_id')
+            ->where(function ($query) {
+                $query->whereNull('remarks')
+                    ->orWhere('remarks', 'not like', 'Sale metal settlement (credit adjusted:%');
+            })
             ->get();
 
         foreach ($rows as $row) {

@@ -17,15 +17,15 @@
                         <div class="row">
                             <div class="col-md-6">
                                 <div class="form-group row">
-                                    <label class="col-sm-3 col-form-label">Name</label>
+                                    <label class="col-sm-3 col-form-label">Name <span class="text-danger">*</span></label>
                                     <div class="col-sm-9"><input type="text" name="name" value="{{ old('name', $customer->name) }}" class="form-control" required></div>
                                 </div>
                             </div>
                             <div class="col-md-6">
                                 <div class="form-group row">
-                                    <label class="col-sm-3 col-form-label">Email</label>
+                                    <label class="col-sm-3 col-form-label">Email <span class="text-danger">*</span></label>
                                     <div class="col-sm-9">
-                                        <input type="email" name="email" value="{{ old('email', $customer->email) }}" class="form-control @error('email') is-invalid @enderror">
+                                        <input type="email" name="email" value="{{ old('email', $customer->email) }}" class="form-control @error('email') is-invalid @enderror" required>
                                         @error('email')
                                         <div class="invalid-feedback">{{ $message }}</div>
                                         @enderror
@@ -37,9 +37,9 @@
                         <div class="row">
                             <div class="col-md-6">
                                 <div class="form-group row">
-                                    <label class="col-sm-3 col-form-label">Category Person</label>
+                                    <label class="col-sm-3 col-form-label">Category Person <span class="text-danger">*</span></label>
                                     <div class="col-sm-9">
-                                        <select name="category_person_id" class="form-control searchable-person-select @error('category_person_id') is-invalid @enderror">
+                                        <select name="category_person_id" class="form-control searchable-person-select @error('category_person_id') is-invalid @enderror" required>
                                             <option value="">Select Category Person</option>
                                             @foreach($categoryPeople as $categoryPerson)
                                                 <option value="{{ $categoryPerson->id }}" {{ (string) old('category_person_id', $customer->category_person_id) === (string) $categoryPerson->id ? 'selected' : '' }}>
