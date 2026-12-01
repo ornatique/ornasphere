@@ -141,6 +141,7 @@
         ]]);
     }
     $paymentTotal = (float) $paymentRows->sum('amount');
+    $hasSalePriceColumn = $sale->saleItems->contains(fn ($row) => (float) ($row->sale_price ?? 0) > 0.000001);
     $sumQty = 0; $sumGross = 0; $sumLess = 0; $sumNet = 0; $sumFine = 0; $sumMetalRate = 0; $sumMetalAmount = 0; $sumLabourRate = 0; $sumOther = 0; $sumTotal = 0;
 @endphp
 
@@ -215,7 +216,9 @@
                 <th style="width:6%;">Metal Rt</th>
                 <th style="width:7%;">Labour Rt</th>
                 <th style="width:7%;">Other</th>
-                <th style="width:8%;">{{ ($sale->price_mode ?? 'sale') === 'wholesale' ? 'W. Price' : 'Sale Price' }}</th>
+                @if($hasSalePriceColumn)
+                    <th style="width:8%;">{{ ($sale->price_mode ?? 'sale') === 'wholesale' ? 'W. Price' : 'Sale Price' }}</th>
+                @endif
                 <th style="width:10%;">Total Amt</th>
             </tr>
         </thead>
@@ -261,7 +264,9 @@
                     <td class="text-right">{{ number_format($rate, 2) }}</td>
                     <td class="text-right">{{ number_format($labourRate, 2) }}</td>
                     <td class="text-right">{{ number_format($other, 2) }}</td>
-                    <td class="text-right">{{ $row->sale_price ? number_format($row->sale_price, 2) : "-" }}</td>
+                    @if($hasSalePriceColumn)
+                        <td class="text-right">{{ (float) ($row->sale_price ?? 0) > 0 ? number_format($row->sale_price, 2) : "-" }}</td>
+                    @endif
                     <td class="text-right amount-cell">Rs&nbsp;{{ number_format($total, 2) }}</td>
                 </tr>
             @endforeach
@@ -278,7 +283,7 @@
                 <th></th>
                 <th></th>
                 <th class="text-right amount-cell">{{ number_format($sumOther, 2) }}<span class="total-unit">Rs</span></th>
-                <th></th>
+                @if($hasSalePriceColumn)<th></th>@endif
                 <th class="text-right amount-cell">{{ number_format($sumTotal, 2) }}<span class="total-unit">Rs</span></th>
             </tr>
         </tfoot>
@@ -339,9 +344,9 @@
     @php
         $adjustments = $settlementAdjustments ?? app(\App\Services\SaleSettlement::class)->adjustmentSummary($sale);
         $actualFineAdjusted = $adjustments['gold'] + $adjustments['silver'] + $adjustments['other'];
-        $showAmountAdjustment = $fineBalanceAdjustmentEnabled && ($receivedAmount > 0.000001 || $adjustments['cash'] > 0.000001 || $actualFineAdjusted <= 0.000001);
+        $showAmountAdjustment = $fineBalanceAdjustmentEnabled && $cashAdvanceApplied > 0.000001;
     @endphp
-    @if($fineBalanceAdjustmentEnabled)
+    @if($showAmountAdjustment || ($fineBalanceAdjustmentEnabled && $actualFineAdjusted > 0.000001))
     <table class="summary-grid" style="margin-top:0;">
         @if($showAmountAdjustment)
         <tr>

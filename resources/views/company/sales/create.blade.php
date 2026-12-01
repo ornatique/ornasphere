@@ -190,7 +190,7 @@
                                 <th>Apply <button type="button" class="btn btn-info btn-sm apply-first-column" data-column="apply_labour" title="Apply first visible row labour checkbox to visible rows">All</button></th>
                                 <th>Labour Amt</th>
                                 <th>Other Amt <button type="button" class="btn btn-info btn-sm apply-first-column" data-column="other_amount" title="Apply first visible row other amount to visible rows">All</button></th>
-                                <th><span id="salePriceColumnHeader">{{ old('price_mode', $sale->price_mode ?? 'sale') === 'wholesale' ? 'Wholesale Price' : 'Sale Price' }}</span></th>
+                                <th class="sale-price-column"><span id="salePriceColumnHeader">{{ old('price_mode', $sale->price_mode ?? 'sale') === 'wholesale' ? 'Wholesale Price' : 'Sale Price' }}</span></th>
                                 <th>Total Amt</th>
                                 <th>Remarks</th>
                                 <th>Action</th>
@@ -215,7 +215,7 @@
                                 <th></th>
                                 <th><span id="totalLabourAmt">0.00</span></th>
                                 <th><span id="totalOtherAmt">0.00</span></th>
-                                <th></th>
+                                <th class="sale-price-column"></th>
                                 <th>Rs <span id="grandTotal">0.00</span></th>
                                 <th></th>
                                 <th></th>
@@ -980,6 +980,7 @@ $(function () {
     const currentSaleId = '{{ !empty($sale) ? (int)($sale->id ?? 0) : 0 }}';
     const existingRefundPaid = {{ !empty($sale) ? (float)($sale->paid_amount ?? 0) : 0 }};
     const selectedRows = {};
+    let directItemLineSequence = 0;
     let advanceCashBalance = 0;
     let advanceCashNetBalance = 0;
     let advanceGoldBalance = 0;
@@ -1003,15 +1004,18 @@ $(function () {
             recalcRow(rowKey);
             const label = mode === 'wholesale' ? 'Wholesale Price' : 'Sale Price';
             $(`#row_${rowKey}`).find('.sale-fixed-price-label').text(label);
-            $(`#row_${rowKey}`).find('.sale-fixed-price-value').text(row.sale_price > 0 ? nfix(row.sale_price, 2) : '-');
+            $(`#row_${rowKey}`).find('.sale-fixed-price-value').text(row.sale_price > 0 ? nfix(row.sale_price, 2) : '');
         });
+        updatePriceModeVisibility();
     }
 
     function updatePriceModeVisibility() {
         const hasDualPriceItem = Object.values(selectedRows).some(row =>
             toNum(row.sale_unit_price) > 0 && toNum(row.wholesale_unit_price) > 0
         );
+        const hasSalePrice = Object.values(selectedRows).some(row => toNum(row.sale_price) > 0);
         $('#salePriceModePanel').toggleClass('d-none', !hasDualPriceItem);
+        $('.sale-price-column').toggle(hasSalePrice);
 
         if (!hasDualPriceItem && salePriceMode === 'wholesale') {
             salePriceMode = 'sale';
@@ -1192,11 +1196,16 @@ $(function () {
     }
 
     function normalizeSaleRowFromItem(item) {
+        const isItemOnly = !!item.is_item_only || (toNum(item.itemset_id ?? item.id) <= 0 && toNum(item.item_id) > 0 && !toNum(item.approval_item_id ?? item.approval_id));
         const batchQty = Math.max(1, Math.floor(toNum(item.quantity ?? 1, 1)));
         const availableQty = Math.max(0, Math.floor(toNum(item.available_quantity ?? batchQty, batchQty)));
-        const divisor = batchQty;
+        // ItemSet sale rows are stored as aggregate weights for the selected
+        // quantity, while direct catalog items store the entered line weight.
+        // Keep the edit form in the same per-unit convention used by recalcRow.
+        const divisor = isItemOnly ? 1 : batchQty;
         const gross = toNum(item.gross_weight ?? item.gross ?? 0) / divisor;
-        const qty = Math.max(1, Math.min(availableQty || batchQty, Math.floor(toNum(item.sale_qty ?? item.qty ?? batchQty, batchQty))));
+        const requestedQty = Math.floor(toNum(item.sale_qty ?? item.qty ?? batchQty, batchQty));
+        const qty = Math.max(1, isItemOnly ? requestedQty : Math.min(availableQty || batchQty, requestedQty));
         const otherWeight = toNum(item.other_weight ?? item.other ?? 0) / divisor;
         const net = item.net_weight !== undefined && item.net_weight !== null
             ? toNum(item.net_weight) / divisor
@@ -1211,7 +1220,7 @@ $(function () {
         const labourAmount = positiveOr(item.labour_amount, net * labourRate);
         const applyMetal = toBool(item.apply_metal, true);
         const applyLabour = toBool(item.apply_labour, true);
-        const otherAmount = toNum(item.other_amount ?? item.sale_other ?? 0);
+        const otherAmount = toNum(item.other_amount ?? item.sale_other ?? 0) / (isItemOnly ? 1 : batchQty);
         const saleUnitPrice = item.sale_unit_price !== undefined
             ? toNum(item.sale_unit_price)
             : (item.sale_price !== undefined ? toNum(item.sale_price) / divisor : toNum(item.billing_sale_price));
@@ -1224,6 +1233,7 @@ $(function () {
         const remarks = String(item.remarks ?? '');
 
         return {
+            row_key: item.row_key || '',
             itemset_id: toNum(item.itemset_id ?? item.id),
             cart_id: toNum(item.cart_id ?? item.sale_cart_id ?? 0),
             item_id: toNum(item.item_id ?? ''),
@@ -1233,7 +1243,7 @@ $(function () {
             code: item.code ?? item.qr_code ?? '',
             huid: item.huid ?? item.HUID ?? '',
             qty,
-            available_quantity: availableQty,
+            available_quantity: isItemOnly ? 999999 : availableQty,
             sale_unit_price: saleUnitPrice,
             wholesale_unit_price: wholesaleUnitPrice,
             sale_price: salePriceMode === 'wholesale' ? wholesaleUnitPrice : saleUnitPrice,
@@ -1254,6 +1264,7 @@ $(function () {
             total_amount: totalAmount,
             remarks,
             other_charges: [],
+            is_item_only: isItemOnly,
         };
     }
 
@@ -1517,11 +1528,14 @@ $(function () {
         const maxQty = Math.max(1, Math.floor(toNum(row.available_quantity, 1)));
         const enteredQty = Math.floor(toNum(quantityInput.val(), 1));
         row.qty = Math.max(1, Math.min(maxQty, enteredQty));
+        const isItemOnly = !!row.is_item_only;
+        const weightMultiplier = isItemOnly ? 1 : row.qty;
+        const amountMultiplier = isItemOnly && toNum(row.sale_price) <= 0 ? 1 : row.qty;
         if (changedField === 'gross') {
-            row.gross_weight = toNum($(`.gross[data-id="${itemsetId}"]`).val()) / row.qty;
+            row.gross_weight = toNum($(`.gross[data-id="${itemsetId}"]`).val()) / weightMultiplier;
         }
         if (changedField === 'other-weight') {
-            row.other_weight = toNum($(`.other-weight[data-id="${itemsetId}"]`).val()) / row.qty;
+            row.other_weight = toNum($(`.other-weight[data-id="${itemsetId}"]`).val()) / weightMultiplier;
         }
         row.purity = toNum($(`.purity[data-id="${itemsetId}"]`).val());
         row.waste_percent = toNum($(`.waste-percent[data-id="${itemsetId}"]`).val());
@@ -1537,18 +1551,24 @@ $(function () {
         row.fine_weight = (row.net_weight * row.net_purity) / 100;
         row.metal_amount = row.apply_metal ? (row.fine_weight * row.metal_rate) : 0;
         row.labour_amount = row.apply_labour ? (row.net_weight * row.labour_rate) : 0;
-        row.total_amount = (row.metal_amount + row.labour_amount + row.other_amount) * Math.max(1, Math.floor(toNum(row.qty, 1)));
+        row.total_amount = (row.metal_amount + row.labour_amount + row.other_amount) * amountMultiplier;
         if (toNum(row.sale_price) > 0) {
             row.metal_amount = row.labour_amount = row.other_amount = row.fine_weight = 0;
             row.total_amount = toNum(row.sale_price) * Math.max(1, toNum(row.qty));
         }
 
         $(`.sale-qty[data-id="${itemsetId}"]`).val(row.qty);
-        $(`.gross[data-id="${itemsetId}"]`).val(nfix(row.gross_weight * row.qty, 3));
-        $(`.other-weight[data-id="${itemsetId}"]`).val(nfix(row.other_weight * row.qty, 3));
-        $(`#net_${itemsetId}`).val(nfix(row.net_weight * row.qty, 3));
+        const grossInput = $(`.gross[data-id="${itemsetId}"]`);
+        const otherWeightInput = $(`.other-weight[data-id="${itemsetId}"]`);
+        if (document.activeElement !== grossInput[0]) {
+            grossInput.val(nfix(row.gross_weight * weightMultiplier, 3));
+        }
+        if (document.activeElement !== otherWeightInput[0]) {
+            otherWeightInput.val(nfix(row.other_weight * weightMultiplier, 3));
+        }
+        $(`#net_${itemsetId}`).val(nfix(row.net_weight * weightMultiplier, 3));
         $(`#net_purity_${itemsetId}`).val(nfix(row.net_purity, 3));
-        $(`#fine_${itemsetId}`).val(nfix(row.fine_weight * row.qty, 3));
+        $(`#fine_${itemsetId}`).val(nfix(row.fine_weight * weightMultiplier, 3));
         $(`#metal_amt_${itemsetId}`).val(nfix(row.metal_amount, 2));
         $(`#labour_amt_${itemsetId}`).val(nfix(row.labour_amount, 2));
         $(`#total_amt_${itemsetId}`).val(nfix(row.total_amount, 2));
@@ -1654,15 +1674,17 @@ $(function () {
 
         Object.values(selectedRows).forEach(row => {
             const qty = Math.max(1, Math.floor(toNum(row.qty, 1)));
+            const weightMultiplier = row.is_item_only ? 1 : qty;
+            const amountMultiplier = row.is_item_only && toNum(row.sale_price) <= 0 ? 1 : qty;
             totalCount += qty;
             totalAmount += toNum(row.total_amount);
-            totalGross += toNum(row.gross_weight) * qty;
-            totalOther += toNum(row.other_weight) * qty;
-            totalNet += toNum(row.net_weight) * qty;
-            totalFine += toNum(row.fine_weight) * qty;
-            totalMetal += toNum(row.metal_amount) * qty;
-            totalLabour += toNum(row.labour_amount) * qty;
-            totalOtherAmount += toNum(row.other_amount) * qty;
+            totalGross += toNum(row.gross_weight) * weightMultiplier;
+            totalOther += toNum(row.other_weight) * weightMultiplier;
+            totalNet += toNum(row.net_weight) * weightMultiplier;
+            totalFine += toNum(row.fine_weight) * weightMultiplier;
+            totalMetal += toNum(row.metal_amount) * amountMultiplier;
+            totalLabour += toNum(row.labour_amount) * amountMultiplier;
+            totalOtherAmount += toNum(row.other_amount) * amountMultiplier;
         });
 
         $('#grandTotal').text(nfix(totalAmount, 2));
@@ -1765,7 +1787,8 @@ $(function () {
         const approvalItemId = item.approval_item_id ?? item.approval_id ?? '';
         const batchQty = Math.max(1, Math.floor(toNum(item.quantity ?? item.qty ?? 1, 1)));
         const availableQty = Math.max(0, Math.floor(toNum(item.available_quantity ?? batchQty, batchQty)));
-        const qty = Math.max(1, Math.min(availableQty || batchQty, Math.floor(toNum(item.sale_qty ?? item.qty ?? batchQty, batchQty))));
+        const requestedQty = Math.floor(toNum(item.sale_qty ?? item.qty ?? batchQty, batchQty));
+        const qty = Math.max(1, isItemOnly ? requestedQty : Math.min(availableQty || batchQty, requestedQty));
         const gross = toNum(item.gross_weight) / batchQty;
         const otherWeight = toNum(item.other_weight) / batchQty;
         const net = toNum(item.net_weight, gross * batchQty - otherWeight * batchQty) / batchQty;
@@ -1782,9 +1805,10 @@ $(function () {
             ? toNum(item.sale_unit_price)
             : toNum(item.sale_price);
         const wholesaleUnitPrice = toNum(item.wholesale_unit_price);
-        const rowKey = approvalItemId
+        const baseRowKey = approvalItemId
             ? `approval_${approvalItemId}`
             : (isItemOnly ? `item_${itemId}` : `set_${itemsetId}`);
+        const rowKey = isItemOnly ? `${baseRowKey}_line_${++directItemLineSequence}` : baseRowKey;
 
         return {
             row_key: rowKey,
@@ -1798,7 +1822,7 @@ $(function () {
             code: item.code || '',
             huid: item.huid || '',
             qty,
-            available_quantity: availableQty,
+            available_quantity: isItemOnly ? 999999 : availableQty,
             sale_unit_price: saleUnitPrice,
             wholesale_unit_price: wholesaleUnitPrice,
             sale_price: salePriceMode === 'wholesale' ? wholesaleUnitPrice : saleUnitPrice,
@@ -1945,9 +1969,17 @@ $(function () {
     }
 
     function appendSaleRow(row, options = {}) {
-        const rowKey = resolveRowKey(row);
+        let rowKey = resolveRowKey(row);
         if (!rowKey) {
             return;
+        }
+
+        const isDirectCatalogItem = toNum(row.itemset_id) <= 0
+            && toNum(row.item_id) > 0
+            && !toNum(row.approval_item_id || row.approval_id);
+        if (isDirectCatalogItem && selectedRows[rowKey]) {
+            rowKey = `${rowKey}_line_${++directItemLineSequence}`;
+            row.row_key = rowKey;
         }
 
         if (salePriceMode === 'wholesale' && toNum(row.sale_unit_price) > 0 && toNum(row.wholesale_unit_price) <= 0) {
@@ -2007,14 +2039,14 @@ $(function () {
                 <input type="hidden" name="other_charge_details[]" class="other-charge-details" data-id="${rowKey}" value="">
             </td>
 
-            <td><input type="number" step="0.001" class="form-control gross" name="gross_weight[]" data-id="${rowKey}" value="${nfix(row.gross_weight * Math.max(1, toNum(row.qty, 1)),3)}"></td>
-            <td><input type="number" step="0.001" class="form-control other-weight" name="other_weight[]" data-id="${rowKey}" value="${nfix(row.other_weight * Math.max(1, toNum(row.qty, 1)),3)}"></td>
-            <td><input type="number" step="0.001" class="form-control" id="net_${rowKey}" readonly value="${nfix(row.net_weight * Math.max(1, toNum(row.qty, 1)),3)}"></td>
+            <td><input type="number" step="0.001" class="form-control gross" name="gross_weight[]" data-id="${rowKey}" value="${nfix(row.gross_weight * (row.is_item_only ? 1 : Math.max(1, toNum(row.qty, 1))),3)}"></td>
+            <td><input type="number" step="0.001" class="form-control other-weight" name="other_weight[]" data-id="${rowKey}" value="${nfix(row.other_weight * (row.is_item_only ? 1 : Math.max(1, toNum(row.qty, 1))),3)}"></td>
+            <td><input type="number" step="0.001" class="form-control" id="net_${rowKey}" readonly value="${nfix(row.net_weight * (row.is_item_only ? 1 : Math.max(1, toNum(row.qty, 1))),3)}"></td>
             <td><input type="number" step="1" min="1" max="${Math.max(1, Math.floor(toNum(row.available_quantity, 1)))}" class="form-control sale-qty" data-id="${rowKey}" value="${Math.max(1, Math.floor(toNum(row.qty, 1)))}"></td>
             <td><input type="number" step="0.001" class="form-control purity" name="purity[]" data-id="${rowKey}" value="${nfix(row.purity,3)}"></td>
             <td><input type="number" step="0.001" class="form-control waste-percent" name="waste_percent[]" data-id="${rowKey}" value="${nfix(row.waste_percent,3)}"></td>
             <td><input type="number" step="0.001" class="form-control" id="net_purity_${rowKey}" readonly value="${nfix(row.net_purity,3)}"></td>
-            <td><input type="number" step="0.001" class="form-control" id="fine_${rowKey}" readonly value="${nfix(row.fine_weight * Math.max(1, toNum(row.qty, 1)),3)}"></td>
+            <td><input type="number" step="0.001" class="form-control" id="fine_${rowKey}" readonly value="${nfix(row.fine_weight * (row.is_item_only ? 1 : Math.max(1, toNum(row.qty, 1))),3)}"></td>
             <td><input type="number" step="0.01" class="form-control metal-rate" name="metal_rate[]" data-id="${rowKey}" value="${nfix(row.metal_rate,2)}"></td>
             <td class="text-center"><input type="checkbox" class="form-check-input apply-metal" data-id="${rowKey}" ${row.apply_metal ? 'checked' : ''}></td>
             <td><input type="number" step="0.01" class="form-control" id="metal_amt_${rowKey}" readonly value="${nfix(row.metal_amount,2)}"></td>
@@ -2027,7 +2059,7 @@ $(function () {
                     <button type="button" class="btn btn-info open-other-charge-modal" data-id="${rowKey}" title="Other Charges">...</button>
                 </div>
             </td>
-            <td><small class="sale-fixed-price-label">${salePriceMode === 'wholesale' ? 'Wholesale Price' : 'Sale Price'}</small><br><span class="sale-fixed-price-value">${toNum(row.sale_price) > 0 ? nfix(row.sale_price, 2) : "-"}</span></td>
+            <td class="sale-price-column">${toNum(row.sale_price) > 0 ? '<small class="sale-fixed-price-label">' + (salePriceMode === 'wholesale' ? 'Wholesale Price' : 'Sale Price') + '</small><br><span class="sale-fixed-price-value">' + nfix(row.sale_price, 2) + '</span>' : ''}</td>
                 <td><input type="number" step="0.01" class="form-control" id="total_amt_${rowKey}" readonly value="${nfix(row.total_amount,2)}"></td>
             <td><input type="text" class="form-control remarks" data-id="${rowKey}" value="${esc(row.remarks || '')}"></td>
             <td><button type="button" class="btn btn-danger removeRow" data-id="${rowKey}">X</button></td>
@@ -2407,6 +2439,10 @@ $(function () {
         recalcRow($(this).data('id'), changedField);
     });
 
+    $(document).on('focusout', '.gross, .other-weight', function() {
+        recalcRow($(this).data('id'));
+    });
+
     $(document).on('change', '.labour-rate', function() {
         const changedKey = String($(this).data('id') || '');
         const firstRowKey = getFirstRowKey();
@@ -2515,10 +2551,13 @@ $(function () {
 
     $('#sale_item_name_search').on('input', function () {
         const query = $(this).val().toLowerCase().trim();
-        $('#saleBody tr').each(function () {
+        $('#saleBody tr[id^="row_"]').each(function () {
             const text = $(this).find('td:first').text().toLowerCase();
             $(this).toggle(text.indexOf(query) !== -1);
         });
+        // Keep the add/search row available so searching existing sale lines
+        // never hides the item picker used to add another item.
+        $('#saleSearchRow').show();
     });
 
     $('#saleForm').submit(function() {
@@ -2593,6 +2632,7 @@ $(function () {
     }
 
     ensureGridSearchRow();
+    updatePriceModeVisibility();
     $('#customerSelect').trigger('change');
     recalcTotals();
 });
