@@ -413,10 +413,25 @@ class SaleController extends Controller
             ->where('is_sold', 0)
             ->get();
 
-        $editableItems = $sale->saleItems->map(function ($row) {
+        $editableItems = $sale->saleItems->map(function ($row) use ($company) {
             $itemsetId = (int) ($row->itemset_id ?? 0);
             $productId = (int) ($row->product_id ?? optional($row->itemset)->item_id ?? 0);
             $approvalItemId = (int) ($row->approval_item_id ?? 0);
+            $soldQty = max(1, (int) ($row->qty ?? 1));
+            $availableQty = $soldQty;
+            $isItemOnly = $itemsetId <= 0 && $approvalItemId <= 0 && $productId > 0;
+            if ($approvalItemId > 0) {
+                $approvalItem = ApprovalItem::whereHas('approval', fn ($query) => $query->where('company_id', $company->id))
+                    ->find($approvalItemId);
+                if ($approvalItem) {
+                    $availableQty += \App\Services\ApprovalItemAvailability::availableQuantity($approvalItem);
+                }
+            } elseif ($row->itemset) {
+                $availableQty += max(0, (int) ($row->itemset->available_quantity ?? 0));
+            }
+            if ($isItemOnly) {
+                $availableQty = 999999;
+            }
 
             return [
                 'row_key' => $approvalItemId > 0
@@ -430,7 +445,10 @@ class SaleController extends Controller
                 'metal_type' => $this->normalizeMetalType(optional(optional($row->itemset)->item)->metal ?? optional($row->product)->metal ?? null),
                 'code' => optional($row->itemset)->qr_code ?? '',
                 'huid' => optional($row->itemset)->HUID ?? '',
-                'qty' => max(1, (int) ($row->qty ?? 1)),
+                'qty' => $soldQty,
+                'quantity' => $soldQty,
+                'available_quantity' => max($soldQty, $availableQty),
+                'is_item_only' => $isItemOnly,
                 'gross_weight' => (float) ($row->gross_weight ?? 0),
                 'other_weight' => (float) ($row->other_weight ?? 0),
                 'net_weight' => (float) ($row->net_weight ?? 0),
@@ -529,50 +547,19 @@ class SaleController extends Controller
             \App\Services\ApprovalItemAvailability::availableQuantity($approvalItem) > 0
         )->values();
 
-        $approvalItemsetIds = $approvalItems
-            ->map(function ($approvalItem) {
-                $itemSet = $approvalItem->itemSet ?? $approvalItem->legacyItemSet;
-                return optional($itemSet)->id;
-            })
-            ->filter()
-            ->unique()
-            ->values()
-            ->all();
-
-        if (!$includeApproval && $customerId > 0) {
-            $approvalItemsetIds = ApprovalItem::with(['itemSet:id', 'legacyItemSet:id'])
-                ->whereExists(function ($q) use ($company, $customerId) {
-                    $q->select(DB::raw(1))
-                        ->from('approval_headers')
-                        ->whereColumn('approval_headers.id', 'approval_items.approval_id')
-                        ->where('approval_headers.company_id', $company->id)
-                        ->where('approval_headers.customer_id', $customerId);
-                })
-                ->where(function ($q) {
-                    $q->whereNull('status')
-                        ->orWhereRaw('LOWER(TRIM(status)) in (?, ?)', ['pending', 'sold']);
-                })
-                ->get()
-                ->filter(fn ($approvalItem) => \App\Services\ApprovalItemAvailability::availableQuantity($approvalItem) > 0)
-                ->map(function ($approvalItem) {
-                    $itemSet = $approvalItem->itemSet ?? $approvalItem->legacyItemSet;
-                    return optional($itemSet)->id;
-                })
-                ->filter()
-                ->unique()
-                ->values()
-                ->all();
-        }
-
         $items = ItemSet::with('item')
             ->where('company_id', $company->id)
             ->where('is_final', 1)
-            ->where('is_sold', 0)
+            // available_quantity is the stock authority for multi-piece labels;
+            // is_sold can be stale after older partial-sale/approval flows.
+            ->where(function ($q) {
+                $q->where('available_quantity', '>', 0)
+                    ->orWhere(function ($legacy) {
+                        $legacy->whereNull('available_quantity')->where('is_sold', 0);
+                    });
+            })
             ->when(Schema::hasTable('sale_carts'), function ($q) use ($company, $userId) {
                 $this->excludeSaleCartLocks($q, (int) $company->id, $userId ? (int) $userId : null);
-            })
-            ->when(!empty($approvalItemsetIds), function ($q) use ($approvalItemsetIds) {
-                $q->whereNotIn('id', $approvalItemsetIds);
             })
             ->where(function ($q) use ($search) {
                 $q->where('qr_code', 'like', '%' . $search . '%')
@@ -809,15 +796,16 @@ class SaleController extends Controller
                     ->orWhereRaw('LOWER(TRIM(status)) = ?', ['pending']);
             })
             ->first();
+        $availableStockQty = max(0, (int) ($item->available_quantity ?? ($item->is_sold ? 0 : 1)));
 
-        if ($pendingApprovalItem) {
+        if ($pendingApprovalItem && $availableStockQty <= 0) {
             return response()->json([
                 'success' => false,
                 'message' => 'Item is in approval. Use Add Label from Approval.',
             ], 422);
         }
 
-        if ((int) $item->is_sold === 1) {
+        if ($availableStockQty <= 0) {
             $saleItem = SaleItem::with('sale')
                 ->where('itemset_id', (int) $item->id)
                 ->latest('id')
@@ -885,7 +873,7 @@ class SaleController extends Controller
                 ], 404);
             }
 
-            if ((int) $item->is_final !== 1 || (int) $item->is_sold === 1) {
+            if ((int) $item->is_final !== 1) {
                 return response()->json([
                     'success' => false,
                     'message' => 'Item is not available in stock.',
@@ -904,11 +892,19 @@ class SaleController extends Controller
                         ->orWhereRaw('LOWER(TRIM(status)) = ?', ['pending']);
                 })
                 ->first();
+            $availableStockQty = max(0, (int) ($item->available_quantity ?? ($item->is_sold ? 0 : 1)));
 
-            if ($pendingApprovalItem) {
+            if ($pendingApprovalItem && $availableStockQty <= 0) {
                 return response()->json([
                     'success' => false,
                     'message' => 'Item is in approval. Use Add Label from Approval.',
+                ], 422);
+            }
+
+            if ($availableStockQty <= 0) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Item is not available in stock.',
                 ], 422);
             }
 
@@ -1094,6 +1090,8 @@ class SaleController extends Controller
                     $metalAmount = $labourAmount = $otherAmount = $fineWeight = 0;
                     $lineTotal = $salePrice * $qty;
                 }
+                $weightMultiplier = $item ? $qty : 1;
+                $chargeMultiplier = $directItem && $salePrice <= 0 ? 1 : $qty;
 
                 // ✅ SAVE SALE ITEM
                 SaleItem::create([
@@ -1103,18 +1101,18 @@ class SaleController extends Controller
                     'approval_item_id' => $approvalItemId,
                     'qty'              => $qty,
                     'sale_price'       => $salePrice > 0 ? $salePrice : null,
-                    'gross_weight'     => $grossWeight * $qty,
-                    'other_weight'     => $otherWeight * $qty,
-                    'net_weight'       => $netWeight * $qty,
+                    'gross_weight'     => $grossWeight * $weightMultiplier,
+                    'other_weight'     => $otherWeight * $weightMultiplier,
+                    'net_weight'       => $netWeight * $weightMultiplier,
                     'purity'           => $purity,
                     'waste_percent'    => $wastePercent,
                     'net_purity'       => $netPurity,
-                    'fine_weight'      => $fineWeight * $qty,
+                    'fine_weight'      => $fineWeight * $weightMultiplier,
                     'metal_rate'       => $metalRate,
-                    'metal_amount'     => $metalAmount * $qty,
+                    'metal_amount'     => $metalAmount * $chargeMultiplier,
                     'labour_rate'      => $labourRate,
-                    'labour_amount'    => $labourAmount * $qty,
-                    'other_amount'     => $otherAmount * $qty,
+                    'labour_amount'    => $labourAmount * $chargeMultiplier,
+                    'other_amount'     => $otherAmount * $chargeMultiplier,
                     'other_charge_details' => $this->normalizeOtherChargeDetails($row['other_charge_details'] ?? $row['other_charges'] ?? null),
                     'total_amount'     => $lineTotal,
                     'remarks'          => $row['remarks'] ?? null,
@@ -1369,24 +1367,30 @@ class SaleController extends Controller
                     $lineTotal = $salePrice * $qty;
                 }
 
+                // Match the create path: ItemSet rows persist aggregate weights
+                // and charges for their quantity; direct catalog items persist
+                // the entered line values without multiplying by quantity.
+                $weightMultiplier = $item ? $qty : 1;
+                $chargeMultiplier = $directItem && $salePrice <= 0 ? 1 : $qty;
+
                 $payload = [
                     'sale_id'          => $sale->id,
                     'itemset_id'       => $item ? $item->id : null,
                     'product_id'       => $productId ?: (int) ($item->item_id ?? optional($product)->id ?? 0),
                     'qty'              => $qty,
                     'sale_price'       => $salePrice > 0 ? $salePrice : null,
-                    'gross_weight'     => $grossWeight,
-                    'other_weight'     => $otherWeight,
-                    'net_weight'       => $netWeight,
+                    'gross_weight'     => $grossWeight * $weightMultiplier,
+                    'other_weight'     => $otherWeight * $weightMultiplier,
+                    'net_weight'       => $netWeight * $weightMultiplier,
                     'purity'           => $purity,
                     'waste_percent'    => $wastePercent,
                     'net_purity'       => $netPurity,
-                    'fine_weight'      => $fineWeight,
+                    'fine_weight'      => $fineWeight * $weightMultiplier,
                     'metal_rate'       => $metalRate,
-                    'metal_amount'     => $metalAmount,
+                    'metal_amount'     => $metalAmount * $chargeMultiplier,
                     'labour_rate'      => $labourRate,
-                    'labour_amount'    => $labourAmount,
-                    'other_amount'     => $otherAmount,
+                    'labour_amount'    => $labourAmount * $chargeMultiplier,
+                    'other_amount'     => $otherAmount * $chargeMultiplier,
                     'other_charge_details' => $this->normalizeOtherChargeDetails($row['other_charge_details'] ?? $row['other_charges'] ?? null),
                     'total_amount'     => $lineTotal,
                     'remarks'          => $row['remarks'] ?? null,
