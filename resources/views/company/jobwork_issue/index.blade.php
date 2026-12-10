@@ -120,7 +120,10 @@
                             <th>Voucher No</th>
                             <th>Voucher Date</th>
                             <th>Jobworker</th>
+                            <th>Casting Source Voucher(s)</th>
                             <th>Production Step</th>
+                            <th>Emergency Silver Settled</th>
+                            <th>Worker Silver Udhar Now</th>
                             <th>Gross Wt</th>
                             <th>Net Wt</th>
                             <th>Fine Wt</th>
@@ -217,9 +220,26 @@
                 orderable: false
             },
             {
+                data: 'casting_source_voucher',
+                name: 'castingVoucher.voucher_no',
+                orderable: false
+            },
+            {
                 data: 'production_step_name',
                 name: 'productionStep.name',
                 orderable: false
+            },
+            {
+                data: 'casting_silver_settled_view',
+                name: 'casting_silver_settled_view',
+                orderable: false,
+                searchable: false
+            },
+            {
+                data: 'worker_silver_udhar_view',
+                name: 'worker_silver_udhar_view',
+                orderable: false,
+                searchable: false
             },
             {
                 data: 'gross_wt_sum',
@@ -268,7 +288,7 @@
             }
         ],
         order: [
-            [12, 'desc']
+            [15, 'desc']
         ]
     });
 

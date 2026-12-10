@@ -309,6 +309,7 @@ class PermissionApiController extends Controller
     {
         if ($module === 'bullion') return ['view', 'create'];
         if ($module === 'report-approval-summary') return ['view'];
+        if ($module === 'report-approval-return-register') return ['view'];
         if ($module === 'gst-search') return ['view'];
         return in_array($module, ['dashboard', 'notification', 'vacuum-live-dashboard'], true)
             ? ['view']
@@ -365,6 +366,7 @@ class PermissionApiController extends Controller
             'report-purchase-receiver-summary' => 'Purchase / Receiver Summary',
             'report-stock-position' => 'Stock Position',
             'report-approval-summary' => 'Approval Summary',
+            'report-approval-return-register' => 'Approval & Return Register',
             'report-approval-outstanding' => 'Approval Outstanding',
             'report-outstanding-amount' => 'Outstanding Amount',
             'report-barcode-history' => 'Barcode History',
@@ -418,7 +420,8 @@ class PermissionApiController extends Controller
             'report-sales-summary' => 'Reports',
             'report-purchase-receiver-summary' => 'Reports',
             'report-stock-position' => 'Reports',
-            'report-approval-summary' => 'Approval Summary',
+            'report-approval-summary' => 'Reports',
+            'report-approval-return-register' => 'Reports',
             'report-approval-outstanding' => 'Reports',
             'report-outstanding-amount' => 'Reports',
             'report-barcode-history' => 'Reports',

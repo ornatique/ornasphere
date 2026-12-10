@@ -71,6 +71,7 @@ class JobworkReceiveController extends Controller
         $validated = $this->validateDirectReceiveData($request, (int) $company->id);
 
         $receive = DB::transaction(function () use ($validated, $company) {
+            app(JobworkRawStock::class)->lock((int) $company->id);
             $receive = JobworkReceive::create([
                 'company_id' => $company->id,
                 'jobwork_issue_id' => null,
@@ -141,6 +142,8 @@ class JobworkReceiveController extends Controller
         $validated = $this->validateDirectReceiveData($request, (int) $company->id);
 
         DB::transaction(function () use ($receive, $validated) {
+            app(JobworkRawStock::class)->lock((int) $receive->company_id);
+            app(JobworkRawStock::class)->guardDirectReceiptMutation($receive);
             $receive->update([
                 'receive_date' => $validated['receive_date'],
                 'job_worker_id' => null,
@@ -175,6 +178,8 @@ class JobworkReceiveController extends Controller
         $receive = $this->findDirectReceive($company, (int) Crypt::decryptString($encryptedId));
 
         DB::transaction(function () use ($receive) {
+            app(JobworkRawStock::class)->lock((int) $receive->company_id);
+            app(JobworkRawStock::class)->guardDirectReceiptMutation($receive);
             $receive->items()->delete();
             $receive->delete();
         });
@@ -246,6 +251,12 @@ class JobworkReceiveController extends Controller
             $this->createReceiveItems($receive, $row, $validated['items'] ?? []);
             if ($receive->jobwork_issue_id) {
                 app(JobworkRawStock::class)->validateReturns((int) $receive->company_id, (int) $receive->jobwork_issue_id);
+                if ($row->job_worker_id) {
+                    app(\App\Services\CastingWorkerSilverLedger::class)
+                        ->rebuildJobworkCredits((int) $receive->company_id, (int) $row->job_worker_id);
+                    app(\App\Services\CastingJobworkStock::class)
+                        ->rebuildWorkerAllocations((int) $receive->company_id, (int) $row->job_worker_id);
+                }
             }
         });
 
@@ -415,12 +426,14 @@ class JobworkReceiveController extends Controller
         if ($status !== 'direct') {
             $issueRows = $this->baseQuery($company, $request)
                 ->get()
+                ->toBase()
                 ->map(fn($row) => $this->formatIssueReceiveListRow($company, $row));
         }
 
         if (!$request->filled('issue_id') && ($status === '' || $status === 'direct')) {
             $directRows = $this->directReceiveBaseQuery($company, $request)
                 ->get()
+                ->toBase()
                 ->map(fn($row) => $this->formatDirectReceiveListRow($company, $row));
         }
 

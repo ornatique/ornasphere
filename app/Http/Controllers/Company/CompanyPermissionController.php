@@ -230,8 +230,10 @@ class CompanyPermissionController extends Controller
             'report-purchase-receiver-summary',
             'report-stock-position',
             'report-approval-outstanding',
+            'report-approval-return-register',
             'report-approval-summary',
             'report-outstanding-amount',
+            'report-party-cr-dr',
             'report-barcode-history',
             'report-worker-loss',
             'report-visiting-cards',
@@ -293,6 +295,8 @@ class CompanyPermissionController extends Controller
         if ($module === 'order-management') return ['view', 'create', 'edit'];
         if ($module === 'bullion') return ['view', 'create'];
         if ($module === 'report-approval-summary') return ['view'];
+        if ($module === 'report-approval-return-register') return ['view'];
+        if ($module === 'report-party-cr-dr') return ['view'];
         if ($module === 'gst-search') return ['view'];
         return in_array($module, ['dashboard', 'notification', 'vacuum-live-dashboard'], true)
             ? ['view']
@@ -327,6 +331,9 @@ class CompanyPermissionController extends Controller
             'jobwork-issue' => 'Jobwork',
             'office-access' => 'Office Access',
             'stock-gallery' => 'Stock Gallery',
+            'report-party-cr-dr' => 'Party Cr / Dr Report',
+            'report-approval-summary' => 'Approval Summary',
+            'report-approval-return-register' => 'Approval & Return Register',
             'bullion' => 'Bullion Management',
             'gst-search' => 'GST Search',
             'qr-making' => 'QR Making',

@@ -13,6 +13,7 @@ use App\Http\Controllers\Api\SaleReturnApiController;
 use App\Http\Controllers\Api\ApprovalApiController;
 use App\Http\Controllers\Api\CustomerApiController;
 use App\Http\Controllers\Api\ReportApiController;
+use App\Http\Controllers\Api\PartyCrDrReportApiController;
 use App\Http\Controllers\Api\ProductionCostApiController;
 use App\Http\Controllers\Api\LabourFormulaApiController;
 use App\Http\Controllers\Api\MetalRateApiController;
@@ -43,6 +44,8 @@ use App\Http\Controllers\Api\OfficeAccessController;
 
 Route::post('/company/login', [AuthController::class, 'login'])->name('api.company.login');
 Route::post('/company/verify-otp', [AuthController::class, 'verifyOtp'])->name('api.company.verify-otp');
+Route::get('/sales/advance-ledger/history-preview', [CustomerAdvanceApiController::class, 'historyPreview'])
+    ->middleware('signed')->name('api.advance-ledger.history-preview');
 Route::get('/live-metal-rates', [MetalRateApiController::class, 'index'])
     ->middleware(['auth:sanctum', 'single.api.token', 'company.active', 'worker.office.access']);
 
@@ -84,6 +87,8 @@ Route::middleware(['auth:sanctum', 'single.api.token', 'company.active', 'worker
     Route::get('/company/branch-reports/{report}', [\App\Http\Controllers\Api\BranchReportApiController::class, 'show']);
     Route::get('/reports/approval-return-register', [\App\Http\Controllers\Api\BranchReportApiController::class, 'ownRegister']);
     Route::get('/reports/approval-summary', [\App\Http\Controllers\Api\BranchReportApiController::class, 'ownSummary']);
+    Route::get('/reports/party-cr-dr', [PartyCrDrReportApiController::class, 'index'])->name('reports.party-cr-dr');
+    Route::get('/reports/party-cr-dr/export/pdf', [PartyCrDrReportApiController::class, 'exportPdf'])->name('reports.party-cr-dr.export.pdf');
     Route::get('/reports/approval-return-register/{type}/{id}/details', [\App\Http\Controllers\Api\BranchReportApiController::class, 'ownRegisterDetails'])->whereIn('type', ['approval','return','sale'])->whereNumber('id');
     Route::get('/company/branch-report-details/{type}/{id}', [\App\Http\Controllers\Api\BranchReportApiController::class, 'details'])->whereIn('type', ['approval','return','sale'])->whereNumber('id');
     Route::get('/company/voucher-series', [\App\Http\Controllers\Company\VoucherSeriesController::class,'show']);
@@ -462,6 +467,7 @@ Route::middleware(['auth:sanctum', 'single.api.token', 'company.active', 'worker
     Route::get('/sales/cart-items', [SaleApiController::class, 'cartItems']);
     Route::delete('/sales/cart/remove/{id}', [SaleApiController::class, 'removeCartItem']);
     Route::post('/sales/confirm-sale', [SaleApiController::class, 'confirmSale']);
+    Route::get('/sales/{id}/pdf-options', [SaleApiController::class, 'pdfOptions'])->whereNumber('id')->name('api.sales.pdf-options');
     Route::get('/sales/{id}/pdf', [SaleApiController::class, 'pdf'])->whereNumber('id')->name('api.sales.pdf');
     Route::get('/sales/pdf/{id}', [SaleApiController::class, 'pdf'])->whereNumber('id');
     Route::get('/itemsets/qr-list', [SaleApiController::class, 'qrListApi']);
@@ -484,7 +490,8 @@ Route::middleware(['auth:sanctum', 'single.api.token', 'company.active', 'worker
     Route::post('/sales/advance-ledger/entries', [CustomerAdvanceApiController::class, 'store']);
     Route::get('/sales/advance-ledger/vouchers', [CustomerAdvanceApiController::class, 'vouchers']);
     Route::delete('/sales/advance-ledger/vouchers/{id}', [CustomerAdvanceApiController::class, 'deleteVoucher'])->whereNumber('id');
-    Route::get('/sales/advance-ledger/vouchers/{id}', [CustomerAdvanceApiController::class, 'voucherShow'])->whereNumber('id');
+    Route::get('/sales/advance-ledger/vouchers/{id}', [CustomerAdvanceApiController::class, 'voucherShow']);
+    Route::put('/sales/advance-ledger/vouchers/{id}', [CustomerAdvanceApiController::class, 'updateVoucher'])->name('api.advance-vouchers.update');
     Route::get('/sales/advance-ledger/vouchers/{id}/pdf-url', [CustomerAdvanceApiController::class, 'voucherPdfUrl'])->whereNumber('id');
     Route::get('/sales/advance-ledger/vouchers/pdf/{id}', [CustomerAdvanceApiController::class, 'voucherPdf'])->whereNumber('id');
     Route::get('/sales/advance-ledger/pdf-url', [CustomerAdvanceApiController::class, 'pdfUrl']);

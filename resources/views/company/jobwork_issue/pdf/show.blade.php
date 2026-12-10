@@ -141,6 +141,20 @@
                         <td><span class="kv">Step</span> : {{ $row->productionStep?->name ?? '-' }}</td>
                         <td class="right"><span class="kv">Date</span> : {{ $issueDateTime ?: '-' }}</td>
                     </tr>
+                    @if(str_contains(strtolower((string) ($row->productionStep?->name ?? '')), 'cast'))
+                    @php
+                        $castingRawNetIssued = $row->items->filter(fn($item) => strtolower((string) $item->item?->jobwork_item_type) === 'raw')->sum('net_wt');
+                        $castingAllocatedNet = $row->castingStockAllocations->sum(fn($allocation) => (float) $allocation->allocated_weight);
+                    @endphp
+                    <tr>
+                        <td><span class="kv">Casting Source</span> : {{ $row->castingStockAllocations->map(fn($allocation) => $allocation->castingVoucher?->voucher_no)->filter()->unique()->implode(', ') ?: 'Pending' }}</td>
+                        <td class="right"><span class="kv">Cast Net / Allocated</span> : {{ number_format((float) $castingRawNetIssued, 3, '.', '') }} / {{ number_format((float) $castingAllocatedNet, 3, '.', '') }} g</td>
+                    </tr>
+                    <tr>
+                        <td><span class="kv">Emergency silver settled</span> : {{ number_format((float) $castingEmergencySilverSettled, 3, '.', '') }} g</td>
+                        <td class="right"><span class="kv">Worker silver debit now</span> : {{ $castingWorkerEmergencySilverBalance > 0.0005 ? '-' : '' }}{{ number_format(abs((float) $castingWorkerEmergencySilverBalance), 3, '.', '') }} g</td>
+                    </tr>
+                    @endif
                 </table>
 
                 <table class="items">

@@ -79,6 +79,41 @@
         @endif
     </table>
 
+    @if((float) $history['casting_metal_issue']['silver_stock']['issued'] > 0)
+    <table style="margin-top:5px;">
+        <thead>
+            <tr><th colspan="7">Casting silver and worker account</th></tr>
+            <tr><th>Worker</th><th>Silver Issued (g)</th><th>Allocated to Jobwork (g)</th><th>Emergency Udhar (g)</th><th>Available for Future Jobwork (g)</th><th>Worker Silver Balance Now (g)</th><th>Reason for Unallocated Silver</th></tr>
+        </thead>
+        <tbody><tr>
+            <td>{{ $history['casting_metal_issue']['silver_stock']['worker'] }}</td>
+            <td class="num">{{ $history['casting_metal_issue']['silver_stock']['issued'] }}</td>
+            <td class="num">{{ $history['casting_metal_issue']['silver_stock']['allocated'] }}</td>
+            <td class="num">{{ $history['casting_metal_issue']['silver_stock']['emergency_shortfall'] }}</td>
+            <td class="num">{{ $history['casting_metal_issue']['silver_stock']['available'] }}</td>
+            <td class="num">{{ $history['casting_metal_issue']['silver_stock']['worker_silver_udhar'] }}</td>
+            <td>{{ $history['casting_metal_issue']['silver_stock']['reason'] }}</td>
+        </tr></tbody>
+    </table>
+    @endif
+
+    @if((float) $history['casting_metal_issue']['bhuko']['used'] > 0)
+    <table style="margin-top:5px;">
+        <thead>
+            <tr><th colspan="6">Bhuko used on this Casting Metal Issue</th></tr>
+            <tr><th>Source Voucher</th><th>Source Date</th><th>Tree Cutting Bhuko Received (g)</th><th>Casting Bhuko Received (g)</th><th>Used on This Voucher (g)</th><th>Source Balance Now (g)</th></tr>
+        </thead>
+        <tbody><tr>
+            <td>{{ $history['casting_metal_issue']['bhuko']['source_voucher_no'] }}</td>
+            <td>{{ $history['casting_metal_issue']['bhuko']['source_voucher_date'] }}</td>
+            <td class="num">{{ $history['casting_metal_issue']['bhuko']['tree_cutting_received'] }}</td>
+            <td class="num">{{ $history['casting_metal_issue']['bhuko']['casting_received'] }}</td>
+            <td class="num">{{ $history['casting_metal_issue']['bhuko']['used'] }}</td>
+            <td class="num">{{ $history['casting_metal_issue']['bhuko']['source_balance'] }}</td>
+        </tr></tbody>
+    </table>
+    @endif
+
     <div class="section-title">3. Casting Receive</div>
     <table>
         <thead><tr><th style="width:7%;">Sr No</th><th>Buch No</th><th>Item Name</th><th>Voucher Remark</th><th class="num">Release Tree Wt</th><th class="num">Tree Bhuko</th><th class="num">Release Tree Total Wt</th><th class="num">Loss</th><th>Received At</th></tr></thead>

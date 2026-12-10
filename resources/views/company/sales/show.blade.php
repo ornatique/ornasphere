@@ -7,7 +7,8 @@
             <h4 class="card-title">Sale Voucher Details</h4>
             <div class="d-flex gap-2">
                 <a href="{{ route('company.sales.pdf', [$company->slug, \Illuminate\Support\Facades\Crypt::encryptString((string) $sale->id)]) }}"
-                   class="btn btn-danger" target="_blank">View PDF</a>
+                   class="btn btn-danger" target="_blank" data-sale-pdf-options="1"
+                   data-pdf-options-url="{{ route('company.sales.pdf-options', [$company->slug, \Illuminate\Support\Facades\Crypt::encryptString((string) $sale->id)]) }}">View PDF</a>
                 <a href="{{ route('company.sales.index', $company->slug) }}" class="btn btn-primary">Back</a>
             </div>
         </div>
@@ -193,4 +194,5 @@
         </div>
     </div>
 </div>
+@include('company.sales.partials.pdf_options_modal')
 @endsection

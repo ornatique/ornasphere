@@ -29,6 +29,7 @@
                 {{-- ================= BASIC DETAILS ================= --}}
                 <h5 class="mb-3">Item Details</h5>
 
+
                 <div class="row">
 
                     <div class="col-md-6">
@@ -417,6 +418,9 @@
         </div>
 
 
+        <div class="px-4 pt-3 border-top">
+            @include('company.items.opening_balance')
+        </div>
         <div class="card-footer text-end">
 
             <a href="{{ route('company.items.index', $company->slug) }}"

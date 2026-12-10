@@ -31,12 +31,47 @@
             <td>{{ number_format((float)($summary['net_weight'] ?? 0), 3, '.', '') }}</td>
         </tr>
     </table>
+    <h3>Casting worker silver debit balances</h3>
+    <p>Outstanding worker silver advances are account balances, separate from physical item stock. Later raw-silver Jobwork Issues settle the oldest debit first.</p>
+    <table style="margin-bottom:8px">
+        <thead><tr><th>Worker</th><th>Branch</th><th>Silver debit balance (g)</th></tr></thead>
+        <tbody>
+            @forelse($workerSilverBalances as $account)
+            <tr>
+                <td>{{ $account->worker_name }}</td>
+                <td>{{ $account->branch_name }}</td>
+                <td style="text-align:right">-{{ number_format((float) $account->debit_balance, 3, '.', '') }}</td>
+            </tr>
+            @empty
+            <tr><td colspan="3">No outstanding casting worker silver debits for the selected branches.</td></tr>
+            @endforelse
+        </tbody>
+    </table>
+    <h3>Worker Bhuko stock balances</h3>
+    <p>Receive Bhuko is credited to the worker who received it. Bhuko used from a source voucher is debited from that source voucher's worker. This account view is separate from physical item stock.</p>
+    <table style="margin-bottom:8px">
+        <thead><tr><th>Worker</th><th>Branch</th><th>Tree Cutting Credit (g)</th><th>Casting Receive Credit (g)</th><th>Bhuko Used Debit (g)</th><th>Available Bhuko (g)</th></tr></thead>
+        <tbody>
+            @forelse($workerBhukoBalances as $account)
+            <tr>
+                <td>{{ $account->worker_name }}</td>
+                <td>{{ $account->branch_name }}</td>
+                <td style="text-align:right">{{ number_format((float) $account->tree_cutting_credit, 3, '.', '') }}</td>
+                <td style="text-align:right">{{ number_format((float) $account->casting_receive_credit, 3, '.', '') }}</td>
+                <td style="text-align:right">{{ (float) $account->bhuko_debit > 0 ? '-' : '' }}{{ number_format((float) $account->bhuko_debit, 3, '.', '') }}</td>
+                <td style="text-align:right">{{ number_format((float) $account->available_balance, 3, '.', '') }}</td>
+            </tr>
+            @empty
+            <tr><td colspan="6">No worker Bhuko receipts or usage recorded for the selected branches.</td></tr>
+            @endforelse
+        </tbody>
+    </table>
     <table>
         <thead>
             <tr>
                 <th>Item</th>
-                <th>Stock Type</th>
-                <th>Party</th>
+                <th>Stock Types</th>
+                <th>Parties</th>
                 <th>Qty Pcs</th>
                 <th>Gross Wt</th>
                 <th>Other Wt</th>

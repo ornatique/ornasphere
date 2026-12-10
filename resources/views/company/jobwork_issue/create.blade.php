@@ -50,7 +50,7 @@
                             <select name="production_step_id" id="productionStepSelect" class="form-select searchable-select" required>
                                 <option value="">Select Value</option>
                                 @foreach($productionSteps as $s)
-                                <option value="{{ $s->id }}" {{ (string) old('production_step_id', $data->production_step_id ?? '') === (string) $s->id ? 'selected' : '' }}>
+                                <option value="{{ $s->id }}" data-is-casting="{{ str_contains(strtolower($s->name), 'cast') ? '1' : '0' }}" {{ (string) old('production_step_id', $data->production_step_id ?? '') === (string) $s->id ? 'selected' : '' }}>
                                     {{ $s->name }}
                                 </option>
                                 @endforeach
@@ -61,9 +61,14 @@
 
                 @php
                     $rawStockPreview = $items->filter(fn($item) => strtolower((string) $item->jobwork_item_type) === 'raw')
-                        ->mapWithKeys(fn($item) => [(string)$item->id => ['name'=>$item->item_name, 'available'=>(float)$item->raw_available_net, 'allowance'=>(float)$item->raw_edit_allowance]]);
+                        ->mapWithKeys(fn($item) => [(string)$item->id => ['name'=>$item->item_name, 'metal'=>strtolower((string) $item->metal), 'available'=>(float)$item->raw_available_net, 'allowance'=>(float)$item->raw_edit_allowance]]);
                 @endphp
                 <script type="application/json" id="rawStockPreviewData">{!! json_encode($rawStockPreview, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT) !!}</script>
+                <div id="castingStockPreview" class="alert alert-warning mt-3" style="display:none" aria-live="polite">
+                    <strong>Automatic Casting metal allocation</strong>
+                    <div id="castingStockPreviewText"></div>
+                    <small>You may save this emergency Jobwork Issue even when silver is not assigned yet. The uncovered amount stays as this worker’s pending silver obligation (shown with a minus sign); when you later save a Casting Metal Issue for this worker, the system allocates it to the oldest pending CASTING Jobwork Issue automatically. This is not negative physical stock, and Bhuko is tracked separately.</small>
+                </div>
                 <div id="rawStockPreview" class="alert alert-info mt-3" style="display:none" aria-live="polite">
                     <strong>Raw material stock (net grams)</strong>
                     <div id="rawStockPreviewRows"></div>
@@ -494,6 +499,7 @@ if ($.fn.select2) {
         placeholder: 'Select Value',
         allowClear: true
     });
+
 }
 
 const toNum = (v, d = 0) => {
@@ -564,9 +570,50 @@ function updateRawStockPreview() {
             .text(stock.name + ' | Shop stock: ' + nfix(stock.available, 3) + ' g | This issue: ' + nfix(weight, 3) + ' g | After save: ' + nfix(after, 3) + ' g' + (shortage ? ' | Will save with negative stock' : ''))
             .appendTo($rows);
     });
-    $('#rawStockPreview').toggle(Object.keys(used).length > 0);
+    const castingStep = $('#productionStepSelect option:selected').data('is-casting') == 1;
+    $('#rawStockPreview').toggle(Object.keys(used).length > 0 && !castingStep);
+    updateCastingStockPreview(used, stocks);
 }
+
+function updateCastingStockPreview(used, stocks) {
+    const isCasting = $('#productionStepSelect option:selected').data('is-casting') == 1;
+    if (!isCasting) {
+        $('#castingStockPreview').hide();
+        return;
+    }
+
+    const workerId = String($('#jobWorkerSelect').val() || '');
+    const workerBalances = @json($castingWorkerBalances);
+    const workerEmergencySilver = @json($castingEmergencySilverBalances);
+    const available = toNum(workerBalances[workerId]);
+    const emergencyUdharBefore = Math.max(toNum(workerEmergencySilver[workerId]), 0);
+    let required = 0;
+    Object.entries(used).forEach(([id, weight]) => {
+        if (stocks[id] && String(stocks[id].metal || '').toLowerCase() === 'silver') required += toNum(weight);
+    });
+    const settlesEmergency = Math.min(required, emergencyUdharBefore);
+    const castingDemandAfterSettlement = Math.max(required - settlesEmergency, 0);
+    const allocated = Math.min(castingDemandAfterSettlement, available);
+    const pending = Math.max(castingDemandAfterSettlement - allocated, 0);
+    const emergencyUdharAfter = Math.max(emergencyUdharBefore - settlesEmergency, 0);
+    $('#castingStockPreviewText').text(
+        'Worker Casting stock available: ' + nfix(available, 3) + ' g'
+        + ' | This issue raw net weight: ' + nfix(required, 3) + ' g'
+        + ' | Emergency udhar settled: ' + nfix(settlesEmergency, 3) + ' g'
+        + ' | Can allocate now: ' + nfix(allocated, 3) + ' g'
+        + ' | This voucher pending: ' + nfix(pending, 3) + ' g'
+        + ' | Worker emergency udhar after save: ' + nfix(emergencyUdharAfter, 3) + ' g'
+    );
+    $('#castingStockPreview').show();
+}
+
+function toggleCastingSourceForStep() {
+    updateRawStockPreview();
+}
+$('#productionStepSelect').on('change', toggleCastingSourceForStep);
+$('#jobWorkerSelect').on('change', updateRawStockPreview);
 $(function () {
+    toggleCastingSourceForStep();
     updateRawStockPreview();
     new MutationObserver(updateRawStockPreview).observe(document.querySelector('#itemsTable tbody'), {childList: true});
 });

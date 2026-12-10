@@ -101,6 +101,17 @@
             font-weight: 700;
             background: #f7f7f7;
         }
+
+        .bhuko-summary {
+            width: 100%;
+            border-collapse: collapse;
+            margin: -5px 0 12px;
+        }
+
+        .bhuko-summary td {
+            border: 1px solid #444;
+            padding: 5px;
+        }
     </style>
 </head>
 <body>
@@ -140,6 +151,46 @@
             <td><span class="label">Printed By:</span><br>{{ auth()->user()->name ?? '-' }}</td>
         </tr>
     </table>
+
+    @if(filled($voucher->casting_jobwork_reason))
+    <table class="bhuko-summary">
+        <tr><td><strong>Reason for unallocated Casting silver</strong><br>{{ $voucher->casting_jobwork_reason }}</td></tr>
+    </table>
+    @endif
+
+    @if((float) ($emergencySilverDebit?->weight ?? 0) > 0 || (float) $workerSilverUdhar > 0)
+    <table class="bhuko-summary">
+        <tr>
+            <td><strong>Emergency silver udhar on this voucher</strong><br>{{ number_format((float) ($emergencySilverDebit?->weight ?? 0), 3, '.', '') }} g</td>
+            <td><strong>Worker silver debit now</strong><br>{{ (float) $workerSilverUdhar > 0.0005 ? '-' : '' }}{{ number_format(abs((float) $workerSilverUdhar), 3, '.', '') }} g</td>
+            <td><strong>Reason</strong><br>{{ $emergencySilverDebit?->description ?: '-' }}</td>
+        </tr>
+    </table>
+    @endif
+
+    @if((float) $voucherBhukoStock['received_total'] > 0)
+    <table class="bhuko-summary">
+        <tr>
+            <td><strong>Bhuko Received on This Voucher</strong><br>{{ number_format((float) $voucherBhukoStock['received_total'], 3, '.', '') }} g</td>
+            <td><strong>Tree Cutting Receive Bhuko</strong><br>{{ number_format((float) $voucherBhukoStock['tree_cutting_received'], 3, '.', '') }} g</td>
+            <td><strong>Casting Receive Tree Bhuko</strong><br>{{ number_format((float) $voucherBhukoStock['casting_received'], 3, '.', '') }} g</td>
+            <td><strong>Used by Other Vouchers</strong><br>{{ number_format((float) $voucherBhukoStock['other_used'], 3, '.', '') }} g</td>
+            <td><strong>Remaining from This Voucher</strong><br>{{ number_format(max((float) $voucherBhukoStock['available'], 0), 3, '.', '') }} g</td>
+        </tr>
+    </table>
+    @endif
+
+    @if((float) $bhukoUsed > 0)
+    <table class="bhuko-summary">
+        <tr>
+            <td><strong>Bhuko Source Voucher</strong><br>{{ $bhukoUsed > 0 ? ($bhukoSourceVoucher?->voucher_no ?? '-') : 'None' }}<br>{{ $bhukoUsed > 0 && $bhukoSourceVoucher?->voucher_date ? $bhukoSourceVoucher->voucher_date->format('d-m-Y') : '' }}</td>
+            <td><strong>Tree Cutting Receive Bhuko</strong><br>{{ number_format((float) $bhukoStock['tree_cutting_received'], 3, '.', '') }} g</td>
+            <td><strong>Casting Receive Tree Bhuko</strong><br>{{ number_format((float) $bhukoStock['casting_received'], 3, '.', '') }} g</td>
+            <td><strong>Bhuko Used on This Issue</strong><br>{{ number_format((float) $bhukoUsed, 3, '.', '') }} g</td>
+            <td><strong>Source Balance Now</strong><br>{{ number_format((float) $bhukoStock['available'], 3, '.', '') }} g</td>
+        </tr>
+    </table>
+    @endif
 
     <table class="items">
         <colgroup>

@@ -41,8 +41,8 @@
             <div class="mb-4">
                 <h5>Opening Balance Entries</h5>
                 <p class="text-muted mb-2">These are brought-forward balances, not receive/purchase vouchers. Credit means the company owes the party; debit means the party owes the company.</p>
-                <div class="table-responsive">
-                    <table class="table table-bordered mb-0">
+                <div class="table-responsive opening-balance-list-wrap">
+                    <table class="table table-bordered mb-0" id="openingBalanceTable">
                         <thead>
                             <tr>
                                 <th>Date</th>
@@ -54,7 +54,7 @@
                             </tr>
                         </thead>
                         <tbody>
-                            @forelse($openingBalances as $opening)
+                            @foreach($openingBalances as $opening)
                                 @php
                                     $asset = $opening->metal_type ?: 'cash';
                                     $isCash = $asset === 'cash';
@@ -63,17 +63,15 @@
                                     $isCredit = $in > 0;
                                     $value = $isCredit ? $in : $out;
                                 @endphp
-                                <tr>
-                                    <td>{{ $opening->entry_date?->format('d-m-Y') ?? '-' }}</td>
+                                <tr data-opening-date="{{ $opening->entry_date?->format('Y-m-d') ?? '' }}" data-customer-id="{{ $opening->customer_id }}">
+                                    <td data-order="{{ $opening->entry_date?->format('Y-m-d') ?? '' }}">{{ $opening->entry_date?->format('d-m-Y') ?? '-' }}</td>
                                     <td>{{ $opening->customer?->name ?? '-' }}</td>
                                     <td>{{ $isCash ? 'Cash (Rs)' : ucfirst($asset) . ' (g)' }}</td>
                                     <td>{{ $isCredit ? 'Credit' : 'Debit' }}</td>
                                     <td class="text-end">{{ number_format($value, $isCash ? 2 : 3) }}</td>
                                     <td>{{ $companies[$opening->company_id]->name ?? '-' }}</td>
                                 </tr>
-                            @empty
-                                <tr><td colspan="6" class="text-center">No opening balance entries found for the selected companies.</td></tr>
-                            @endforelse
+                            @endforeach
                         </tbody>
                     </table>
                 </div>
@@ -114,6 +112,16 @@
         scrollbar-width: thin;
     }
 
+    .opening-balance-list-wrap {
+        overflow: auto;
+        scrollbar-width: thin;
+    }
+
+    #openingBalanceTable,
+    .advance-voucher-list-wrap table {
+        min-width: 900px;
+    }
+
     .advance-voucher-list-wrap table {
         min-width: 1500px;
     }
@@ -140,6 +148,19 @@
     #advanceVoucherTable_wrapper .dataTables_paginate {
         padding: 8px 0;
     }
+
+    #openingBalanceTable_wrapper .row {
+        align-items: center;
+        margin-left: 0;
+        margin-right: 0;
+    }
+
+    #openingBalanceTable_wrapper .dataTables_length,
+    #openingBalanceTable_wrapper .dataTables_filter,
+    #openingBalanceTable_wrapper .dataTables_info,
+    #openingBalanceTable_wrapper .dataTables_paginate {
+        padding: 8px 0;
+    }
 </style>
 @endpush
 
@@ -153,10 +174,40 @@ $(function() {
         allowClear: true
     });
 
+    const openingBalanceTable = $('#openingBalanceTable');
+    $.fn.dataTable.ext.search.push(function(settings, data, dataIndex) {
+        if (settings.nTable.id !== 'openingBalanceTable') return true;
+
+        const row = settings.aoData[dataIndex].nTr;
+        const entryDate = row.dataset.openingDate || '';
+        const customerId = String(row.dataset.customerId || '');
+        const fromDate = $('input[name="from_date"]').val() || '';
+        const toDate = $('input[name="to_date"]').val() || '';
+        const selectedCustomer = String($('select[name="customer_id"]').val() || '');
+
+        if (fromDate && entryDate && entryDate < fromDate) return false;
+        if (toDate && entryDate && entryDate > toDate) return false;
+        if (selectedCustomer && customerId !== selectedCustomer) return false;
+        return true;
+    });
+
+    const openingBalanceDt = openingBalanceTable.DataTable({
+        paging: true,
+        searching: true,
+        ordering: true,
+        pageLength: 10,
+        lengthMenu: [10, 25, 50, 100],
+        order: [[0, 'desc']],
+        language: {
+            emptyTable: 'No opening balance entries found for the selected companies.',
+            zeroRecords: 'No matching opening balance entries found.'
+        }
+    });
+
     const table = $('#advanceVoucherTable').DataTable({
         processing: true,
         serverSide: true,
-        pageLength: 25,
+        pageLength: 10,
         lengthMenu: [10, 25, 50, 100],
         scrollX: true,
         order: [[2, 'desc']],
@@ -189,6 +240,7 @@ $(function() {
     });
 
     $('#filterAdvanceVouchers').on('click', function () {
+        openingBalanceDt.draw();
         table.draw();
     });
 
@@ -196,11 +248,13 @@ $(function() {
         $('input[name="from_date"]').val('');
         $('input[name="to_date"]').val('');
         $('select[name="customer_id"]').val('').trigger('change.select2');
+        openingBalanceDt.search('').draw();
         table.search('').draw();
     });
 
     $('#advanceVoucherFilterForm').on('submit', function (event) {
         event.preventDefault();
+        openingBalanceDt.draw();
         table.draw();
     });
 });

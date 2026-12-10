@@ -20,6 +20,41 @@
                 <div class="col-md-3"><strong>Jobworker:</strong> {{ $row->jobWorker?->name ?? '-' }}</div>
                 <div class="col-md-3"><strong>Production Step:</strong> {{ $row->productionStep?->name ?? '-' }}</div>
             </div>
+            @if(str_contains(strtolower((string) ($row->productionStep?->name ?? '')), 'cast'))
+            @php
+                $castingRawItems = $row->items->filter(fn($item) => strtolower((string) $item->item?->jobwork_item_type) === 'raw');
+                $castingNetIssued = $castingRawItems->sum(fn($item) => (float) $item->net_wt);
+                $castingSilverIssued = $castingRawItems->filter(fn($item) => strtolower((string) $item->item?->metal) === 'silver')->sum(fn($item) => (float) $item->net_wt);
+                $castingOtherMaterials = $castingRawItems
+                    ->filter(fn($item) => strtolower((string) $item->item?->metal) === 'others')
+                    ->groupBy(fn($item) => $item->item?->item_name ?? 'Other Metal')
+                    ->map(fn($items) => $items->sum(fn($item) => (float) $item->net_wt));
+                $castingAllocatedRaw = $row->castingStockAllocations->sum(fn($allocation) => (float) $allocation->allocated_weight);
+                $castingAllocationScale = $castingAllocatedRaw > 0 ? min(1, $castingSilverIssued / $castingAllocatedRaw) : 1;
+                $castingAllocated = $castingAllocatedRaw * $castingAllocationScale;
+            @endphp
+            <div class="alert alert-warning">
+                <strong>Casting material breakdown</strong>
+                <div>Total raw material: {{ number_format($castingNetIssued, 3, '.', '') }} g</div>
+                <div>Silver demand: {{ number_format($castingSilverIssued, 3, '.', '') }} g · Allocated from Casting vouchers: {{ number_format($castingAllocated, 3, '.', '') }} g · Unfunded on this Jobwork Issue: {{ number_format(max($castingSilverIssued - $castingAllocated, 0), 3, '.', '') }} g</div>
+                <div>Emergency silver settled by this Jobwork Issue: {{ number_format((float) $castingEmergencySilverSettled, 3, '.', '') }} g</div>
+                <div>Worker emergency silver balance now: {{ $castingWorkerEmergencySilverBalance > 0.0005 ? '-' : '' }}{{ number_format(abs((float) $castingWorkerEmergencySilverBalance), 3, '.', '') }} g</div>
+                <div>Unallocated CASTING raw-silver demand: {{ number_format((float) $castingWorkerPendingSilver, 3, '.', '') }} g</div>
+                <small>The emergency balance is a worker account debit, separate from physical stock. Later raw-silver Jobwork Issues settle it oldest first; unallocated casting demand is shown separately.</small>
+                @foreach($castingOtherMaterials as $materialName => $materialWeight)
+                    <div>{{ $materialName }} for Other Metal stock: {{ number_format($materialWeight, 3, '.', '') }} g</div>
+                @endforeach
+                @if($row->castingStockAllocations->isNotEmpty())
+                    <ul class="mb-0 mt-2">
+                        @foreach($row->castingStockAllocations as $allocation)
+                            <li>{{ $allocation->castingVoucher?->voucher_no ?? 'Casting voucher' }}: {{ number_format((float) $allocation->allocated_weight * $castingAllocationScale, 3, '.', '') }} g silver</li>
+                        @endforeach
+                    </ul>
+                @else
+                    <small>This Jobwork Issue will be allocated automatically when this worker has Issue Silver Wt saved on a Casting Metal Issue voucher.</small>
+                @endif
+            </div>
+            @endif
             <div class="row mb-3">
                 <div class="col-md-3"><strong>Gross Wt:</strong> {{ number_format((float) ($row->gross_wt_sum ?? 0), 3, '.', '') }}</div>
                 <div class="col-md-3"><strong>Other Wt:</strong> {{ number_format((float) ($row->other_wt_sum ?? 0), 3, '.', '') }}</div>

@@ -232,7 +232,7 @@
                     </div>
 
                     @include('superadmin.auth.company.allowed_modules')
-                    <div class="form-group mt-3">
+                    <div class="form-group company-pricing-panel">
                         <input type="hidden" name="wholesale_price_enabled" value="0">
                         <label><input type="checkbox" name="wholesale_price_enabled" value="1" @checked(old('wholesale_price_enabled', $company->wholesale_price_enabled ?? false))> Enable Wholesale Price</label>
                         <small class="d-block">Use Wholesale Price for new approvals and sales. Branches inherit this setting. Stickers use Sale Price.</small>

@@ -86,8 +86,10 @@
     $canReportPurchaseReceiverSummary = $canModule('report-purchase-receiver-summary');
     $canReportStockPosition = $canModule('report-stock-position');
     $canReportApprovalSummary = $canModule('report-approval-summary');
+    $canReportApprovalRegister = $canModule('report-approval-return-register') || $canModule('report-approval-outstanding');
     $canReportApprovalOutstanding = $canModule('report-approval-outstanding');
     $canReportOutstandingAmount = $canModule('report-outstanding-amount');
+    $canReportPartyCrDr = $canModule('report-party-cr-dr');
     $canReportBarcodeHistory = $canModule('report-barcode-history');
     $canReportWorkerLoss = $canModule('report-worker-loss');
     $canReportVisitingCards = $canModule('report-visiting-cards');
@@ -806,7 +808,7 @@
 
         {{-- ================= REPORTS ================= --}}
         @php $reportActive = $isReportRoute; @endphp
-        @if($canReportApprovalSummary || $canReportSalesSummary || $canReportPurchaseReceiverSummary || $canReportStockPosition || $canReportApprovalOutstanding || $canReportOutstandingAmount || $canReportBarcodeHistory || $canReportWorkerLoss)
+        @if($canReportApprovalSummary || $canReportSalesSummary || $canReportPurchaseReceiverSummary || $canReportStockPosition || $canReportApprovalOutstanding || $canReportOutstandingAmount || $canReportPartyCrDr || $canReportBarcodeHistory || $canReportWorkerLoss)
         <li class="nav-item {{ $reportActive ? 'active' : '' }}">
             <a class="nav-link"
                 data-bs-toggle="collapse"
@@ -846,7 +848,7 @@
                     </li>
                     @endif
 
-                    @if($canReportApprovalOutstanding)
+                    @if($canReportApprovalRegister)
                     <li class="nav-item"><a class="nav-link {{ request()->routeIs('company.reports.approval-return-register.*') ? 'active' : '' }}" href="{{ route('company.reports.approval-return-register.index', auth()->user()->company->slug) }}">Approval &amp; Return Register</a></li>
                     @endif
                     @if($canReportApprovalSummary)
@@ -870,6 +872,15 @@
                         <a class="nav-link {{ request()->routeIs('company.reports.outstanding-amount.*') ? 'active' : '' }}"
                             href="{{ route('company.reports.outstanding-amount.index', auth()->user()->company->slug) }}">
                             Outstanding Amount
+                        </a>
+                    </li>
+                    @endif
+
+                    @if($canReportPartyCrDr)
+                    <li class="nav-item">
+                        <a class="nav-link {{ request()->routeIs('company.reports.party-cr-dr.*') ? 'active' : '' }}"
+                            href="{{ route('company.reports.party-cr-dr.index', auth()->user()->company->slug) }}">
+                            Party Cr / Dr Report
                         </a>
                     </li>
                     @endif

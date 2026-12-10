@@ -10,6 +10,8 @@ class Item extends Model
     use HasFactory;
 
     protected $fillable = [
+        'opening_balance_weight',
+        'opening_balance_side',
         'try_on_category',
         'company_id',
         'item_name',
@@ -44,6 +46,7 @@ class Item extends Model
         'deepar_effect_id',
         'ar_meta',
         'is_active',
+        'is_system',
     ];
 
     public function labelConfig()

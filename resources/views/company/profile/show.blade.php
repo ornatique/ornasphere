@@ -40,14 +40,10 @@
     <nav class="pm-nav" aria-label="Profile sections">
         <a href="#profile-details">Profile details</a>
         @if($canManageBranches ?? false)<a href="#branch-management">Branches</a>@endif
-        @if(!$company->parent_company_id && $user->hasRole('company_admin'))<a href="#opening-balances">Opening balances</a>@endif
         @if($user->hasRole('company_admin'))<a href="#voucher-settings">Voucher settings</a>@endif
         @if($user->hasRole('company_admin'))<a href="#company-archive">Data Backup</a>@endif
     </nav>
     @include('company.profile.branches')
-    @if(!$company->parent_company_id && $user->hasRole('company_admin'))
-    @include('company.profile.opening_balances')
-    @endif
     <div class="card profile-card" id="profile-details">
         <div class="card-header profile-header">
             <div class="profile-title-wrap">

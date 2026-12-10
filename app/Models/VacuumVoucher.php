@@ -28,6 +28,7 @@ class VacuumVoucher extends Model
         'net_wt_total',
         'silver_wt_total',
         'remarks',
+        'casting_jobwork_reason',
         'created_by',
         'updated_by',
         'modified_count',

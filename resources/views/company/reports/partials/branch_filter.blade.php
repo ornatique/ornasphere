@@ -67,7 +67,7 @@ $(function () {
         if (!selected.length) return;
         const url = new URL(location.href);
         url.searchParams.set('report_branches', selected.includes('all') ? 'all' : selected.join(','));
-        ['customer_id','item_id','worker_id','voucher','voucher_no','barcode','search','page','export','city'].forEach(key => url.searchParams.delete(key));
+        ['customer_id','party_id','item_id','worker_id','voucher','voucher_no','barcode','search','page','export','city'].forEach(key => url.searchParams.delete(key));
         location.href = url.href;
     });
     document.querySelectorAll('form').forEach(form => {

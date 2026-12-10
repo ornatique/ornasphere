@@ -49,6 +49,7 @@ use Endroid\QrCode\Writer\PngWriter;
 use App\Http\Controllers\Company\SaleController;
 use App\Http\Controllers\Company\SaleReturnController;
 use App\Http\Controllers\Company\ReportController;
+use App\Http\Controllers\Company\PartyCrDrReportController;
 use App\Http\Controllers\Company\NotificationController;
 use App\Http\Controllers\SuperAdmin\SuperAdmin2FAController;
 use App\Http\Controllers\Company\ApprovalController;
@@ -1044,11 +1045,17 @@ Route::middleware(['auth', 'single.web.session', 'company.active', 'company.2fa'
             ->name('sales.advance.store');
         Route::post('/sales/advance-ledger/items', [CustomerAdvanceController::class, 'storeItems'])
             ->name('sales.advance.items.store');
+        Route::get('/sales/advance-ledger/{encryptedId}/edit', [CustomerAdvanceController::class, 'edit'])
+            ->name('sales.advance.edit');
+        Route::put('/sales/advance-ledger/{encryptedId}', [CustomerAdvanceController::class, 'update'])
+            ->name('sales.advance.update');
         Route::delete('/sales/advance-ledger/{id}', [CustomerAdvanceController::class, 'destroy'])
             ->whereNumber('id')->name('sales.advance.destroy');
 
         Route::get('sales/{encryptedId}', [SaleController::class, 'show'])
             ->name('sales.show');
+        Route::get('sales/{encryptedId}/pdf-options', [SaleController::class, 'pdfOptions'])
+            ->name('sales.pdf-options');
 
         Route::get('/sales/{encryptedId}/scan-actions', [SaleController::class, 'scanActions'])->name('sales.scan-actions');
         Route::get('/sales/{encryptedId}/pdf', [SaleController::class, 'viewPdf'])
@@ -1228,6 +1235,12 @@ Route::middleware(['auth', 'single.web.session', 'company.active', 'company.2fa'
 
         // ================= REPORTS =================
         Route::prefix('reports')->name('reports.')->group(function () {
+            Route::get('/party-cr-dr', [PartyCrDrReportController::class, 'index'])
+                ->name('party-cr-dr.index');
+            Route::get('/party-cr-dr/export/pdf', [PartyCrDrReportController::class, 'exportPdf'])
+                ->name('party-cr-dr.export.pdf');
+            Route::get('/party-cr-dr/export/excel', [PartyCrDrReportController::class, 'exportExcel'])
+                ->name('party-cr-dr.export.excel');
             Route::get('/barcode-history/suggest', [ReportController::class, 'barcodeHistorySuggest'])
                 ->name('barcode-history.suggest');
             Route::get('/sales-summary', [ReportController::class, 'salesSummary'])

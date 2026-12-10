@@ -61,15 +61,21 @@
                             <th>Process</th>
                             <th>Worker Name</th>
                             <th>Assigned Metal</th>
-                            <th>Metal Total Wt</th>
+                            <th>Total Silver Weight</th>
                             <th>Issue Silver Wt</th>
-                            <th>Pending</th>
+                            <th>Jobwork Silver Used</th>
+                            <th>Silver Available</th>
+                            <th>Worker Silver Udhar</th>
+                            <th>Bhuko Used</th>
+                            <th>Bhuko Received from This Voucher</th>
+                            <th>Pending Items</th>
                             <th>Company / Branch</th>
                             <th>Action</th>
                         </tr>
                     </thead>
                 </table>
             </div>
+            <small class="text-muted d-block mt-2">Silver Available = Issue Silver Wt minus silver consumed by CASTING Jobwork. Bhuko is tracked separately and does not reduce the silver balance. Pending Items is the count of rows without an assigned metal issue.</small>
         </div>
     </div>
 </div>
@@ -346,6 +352,11 @@
             { data: 'assigned_metal_view', name: 'assigned_metal_count', orderable: false, searchable: false },
             { data: 'metal_weight_total_view', name: 'metal_weight_total', orderable: false, searchable: false },
             { data: 'issue_silver_wt_total_view', name: 'issue_silver_wt_total', orderable: false, searchable: false },
+            { data: 'jobwork_silver_used_view', name: 'jobwork_silver_used_view', orderable: false, searchable: false },
+            { data: 'silver_available_view', name: 'silver_available_view', orderable: false, searchable: false },
+            { data: 'worker_silver_udhar_view', name: 'worker_silver_udhar_view', orderable: false, searchable: false },
+            { data: 'bhuko_used_view', name: 'bhuko_used_view', orderable: false, searchable: false },
+            { data: 'bhuko_available_view', name: 'bhuko_available_view', orderable: false, searchable: false },
             { data: 'pending_metal_view', name: 'pending_metal_count', orderable: false, searchable: false },
             { data: 'company_name', name: 'company_name', orderable: false, searchable: false },
             { data: 'action', name: 'action', orderable: false, searchable: false },

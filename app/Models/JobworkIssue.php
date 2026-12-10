@@ -11,6 +11,7 @@ class JobworkIssue extends Model
         'voucher_no',
         'jobwork_date',
         'job_worker_id',
+        'casting_voucher_id',
         'production_step_id',
         'remarks',
         'created_by',
@@ -21,6 +22,7 @@ class JobworkIssue extends Model
     protected $casts = [
         'jobwork_date' => 'date',
         'job_worker_id' => 'integer',
+        'casting_voucher_id' => 'integer',
         'production_step_id' => 'integer',
         'created_by' => 'integer',
         'updated_by' => 'integer',
@@ -35,6 +37,16 @@ class JobworkIssue extends Model
     public function jobWorker()
     {
         return $this->belongsTo(JobWorker::class);
+    }
+
+    public function castingVoucher()
+    {
+        return $this->belongsTo(VacuumVoucher::class, 'casting_voucher_id');
+    }
+
+    public function castingStockAllocations()
+    {
+        return $this->hasMany(JobworkIssueCastingAllocation::class);
     }
 
     public function productionStep()

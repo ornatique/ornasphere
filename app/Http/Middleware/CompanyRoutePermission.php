@@ -127,9 +127,10 @@ class CompanyRoutePermission
             'company.approval.return.' => 'approval',
             'company.approval.' => 'approval',
             'company.reports.sales-summary.' => 'report-sales-summary',
+            'company.reports.party-cr-dr.' => 'report-party-cr-dr',
             'company.reports.purchase-receiver-summary.' => 'report-purchase-receiver-summary',
             'company.reports.stock-position.' => 'report-stock-position',
-            'company.reports.approval-return-register.' => 'report-approval-outstanding',
+            'company.reports.approval-return-register.' => 'report-approval-return-register',
             'company.reports.approval-summary.' => 'report-approval-summary',
             'company.reports.approval-outstanding.' => 'report-approval-outstanding',
             'company.reports.outstanding-amount.' => 'report-outstanding-amount',
@@ -152,6 +153,7 @@ class CompanyRoutePermission
         return match ($module) {
             'person' => ['customer'],
             'customer' => ['person'],
+            'report-approval-return-register' => ['report-approval-outstanding'],
             default => [],
         };
     }

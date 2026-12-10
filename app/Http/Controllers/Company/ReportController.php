@@ -460,12 +460,12 @@ class ReportController extends Controller
                 ->filterColumn('stock_type_name', function ($query, $keyword) {
                     $query->where('stock_group.stock_type_name', 'like', '%' . $keyword . '%');
                 })
-                ->addColumn('item_name_link', function ($row) use ($company) {
+                ->addColumn('item_name_link', function ($row) use ($company, $request) {
                     $url = route('company.reports.stock-position.details', [
                         $company->slug,
                         'item_id' => $row->item_id,
-                        'stock_type' => $row->stock_type,
-                        'customer_id' => $row->customer_id,
+                        'stock_type' => $request->input('stock_type'),
+                        'customer_id' => $request->input('customer_id'),
                         'report_branches' => Company::find($row->company_id)?->slug,
                     ]);
 
@@ -479,7 +479,12 @@ class ReportController extends Controller
                 ->editColumn('labour_amount', fn($row) => number_format((float) ($row->labour_amount ?? 0), 2))
                 ->editColumn('other_amount', fn($row) => number_format((float) ($row->other_amount ?? 0), 2))
                 ->rawColumns(['item_name_link'])
-                ->with(['summary' => $this->formatStockPositionSummary($summary), 'supplier_balances' => \App\Services\SupplierMetalBalances::rows(\App\Services\ReportBranches::ids($company), $request->filled('supplier_id') ? (int)$request->supplier_id : null)])
+                ->with([
+                    'summary' => $this->formatStockPositionSummary($summary),
+                    'supplier_balances' => \App\Services\SupplierMetalBalances::rows(\App\Services\ReportBranches::ids($company), $request->filled('supplier_id') ? (int)$request->supplier_id : null),
+                    'worker_silver_balances' => $this->stockPositionWorkerSilverBalances($company),
+                    'worker_bhuko_balances' => $this->stockPositionWorkerBhukoBalances($company),
+                ])
                 ->make(true);
         }
 
@@ -507,7 +512,7 @@ class ReportController extends Controller
 
         return response()->streamDownload(function () use ($rows) {
             $out = fopen('php://output', 'w');
-            fputcsv($out, ['Item', 'Stock Type', 'Party', 'Qty Pcs', 'Gross Wt', 'Other Wt', 'Net Wt', 'Fine Wt', 'Labour Amt', 'Other Amt', 'With image', 'Without image', 'Branch']);
+            fputcsv($out, ['Item', 'Stock Types', 'Parties', 'Qty Pcs', 'Gross Wt', 'Other Wt', 'Net Wt', 'Fine Wt', 'Labour Amt', 'Other Amt', 'With image', 'Without image', 'Branch']);
             foreach ($rows as $r) {
                 fputcsv($out, [
                     $r->item_name,
@@ -533,10 +538,122 @@ class ReportController extends Controller
         \App\Services\ReportBranches::ids($company);
         $rows = $this->stockPositionBaseQuery($company, $request)->get();
         $summary = $this->stockPositionSummary($company, $request);
+        $workerSilverBalances = $this->stockPositionWorkerSilverBalances($company);
+        $workerBhukoBalances = $this->stockPositionWorkerBhukoBalances($company);
 
-        return Pdf::loadView('company.reports.pdf.stock_position', compact('company', 'rows', 'summary'))
+        return Pdf::loadView('company.reports.pdf.stock_position', compact('company', 'rows', 'summary', 'workerSilverBalances', 'workerBhukoBalances'))
             ->setPaper('a4', 'portrait')
             ->download('stock_position_report.pdf');
+    }
+
+    private function stockPositionWorkerSilverBalances(Company $company): \Illuminate\Support\Collection
+    {
+        $balance = "SUM(CASE WHEN ledger.entry_type = 'debit' THEN ledger.weight ELSE -ledger.weight END)";
+
+        return DB::table('casting_worker_silver_ledger as ledger')
+            ->join('job_workers as worker', function ($join) {
+                $join->on('worker.id', '=', 'ledger.job_worker_id')
+                    ->on('worker.company_id', '=', 'ledger.company_id');
+            })
+            ->whereIn('ledger.company_id', \App\Services\ReportBranches::ids($company))
+            ->selectRaw("ledger.company_id, ledger.job_worker_id, worker.name as worker_name, {$balance} as debit_balance")
+            ->groupBy('ledger.company_id', 'ledger.job_worker_id', 'worker.name')
+            ->havingRaw("{$balance} > 0.0005")
+            ->orderBy('worker.name')
+            ->get()
+            ->each(function ($row) {
+                $row->debit_balance = round((float) $row->debit_balance, 3);
+                $row->branch_name = \App\Services\ReportBranches::name((int) $row->company_id);
+            });
+    }
+
+    private function stockPositionWorkerBhukoBalances(Company $company): \Illuminate\Support\Collection
+    {
+        $companyIds = \App\Services\ReportBranches::ids($company);
+        $balances = [];
+        $ensure = function (int $companyId, int $workerId, string $workerName) use (&$balances) {
+            $key = $companyId . ':' . $workerId;
+            if (!isset($balances[$key])) {
+                $balances[$key] = (object) [
+                    'company_id' => $companyId,
+                    'job_worker_id' => $workerId,
+                    'worker_name' => $workerName,
+                    'tree_cutting_credit' => 0.0,
+                    'casting_receive_credit' => 0.0,
+                    'bhuko_debit' => 0.0,
+                ];
+            }
+
+            return $balances[$key];
+        };
+
+        $treeCredits = DB::table('tree_cutting_receive_items as received')
+            ->leftJoin('tree_cutting_issue_items as issued', function ($join) {
+                $join->on('issued.id', '=', 'received.tree_cutting_issue_item_id')
+                    ->on('issued.company_id', '=', 'received.company_id');
+            })
+            ->leftJoin('vacuum_vouchers as voucher', function ($join) {
+                $join->on('voucher.id', '=', 'received.vacuum_voucher_id')
+                    ->on('voucher.company_id', '=', 'received.company_id');
+            })
+            ->join('job_workers as worker', function ($join) {
+                $join->on('worker.id', '=', DB::raw('COALESCE(received.job_worker_id, issued.job_worker_id, voucher.job_worker_id)'))
+                    ->on('worker.company_id', '=', 'received.company_id');
+            })
+            ->whereIn('received.company_id', $companyIds)
+            ->groupBy('received.company_id', 'worker.id', 'worker.name')
+            ->selectRaw('received.company_id, worker.id as job_worker_id, worker.name as worker_name, SUM(COALESCE(received.receive_tree_bhuko, 0)) as amount')
+            ->get();
+
+        foreach ($treeCredits as $row) {
+            $ensure((int) $row->company_id, (int) $row->job_worker_id, $row->worker_name)->tree_cutting_credit = (float) $row->amount;
+        }
+
+        $castingCredits = DB::table('casting_release_items as received')
+            ->join('vacuum_vouchers as voucher', function ($join) {
+                $join->on('voucher.id', '=', 'received.vacuum_voucher_id')
+                    ->on('voucher.company_id', '=', 'received.company_id');
+            })
+            ->join('job_workers as worker', function ($join) {
+                $join->on('worker.id', '=', 'voucher.job_worker_id')
+                    ->on('worker.company_id', '=', 'received.company_id');
+            })
+            ->whereIn('received.company_id', $companyIds)
+            ->groupBy('received.company_id', 'worker.id', 'worker.name')
+            ->selectRaw('received.company_id, worker.id as job_worker_id, worker.name as worker_name, SUM(COALESCE(received.release_tree_bhuko, 0)) as amount')
+            ->get();
+
+        foreach ($castingCredits as $row) {
+            $ensure((int) $row->company_id, (int) $row->job_worker_id, $row->worker_name)->casting_receive_credit = (float) $row->amount;
+        }
+
+        $bhukoDebits = DB::table('casting_bhuko_issues as used')
+            ->join('vacuum_vouchers as source', function ($join) {
+                $join->on('source.id', '=', 'used.source_vacuum_voucher_id')
+                    ->on('source.company_id', '=', 'used.company_id');
+            })
+            ->join('job_workers as worker', function ($join) {
+                $join->on('worker.id', '=', 'source.job_worker_id')
+                    ->on('worker.company_id', '=', 'used.company_id');
+            })
+            ->whereIn('used.company_id', $companyIds)
+            ->groupBy('used.company_id', 'worker.id', 'worker.name')
+            ->selectRaw('used.company_id, worker.id as job_worker_id, worker.name as worker_name, SUM(COALESCE(used.bhuko_used, 0)) as amount')
+            ->get();
+
+        foreach ($bhukoDebits as $row) {
+            $ensure((int) $row->company_id, (int) $row->job_worker_id, $row->worker_name)->bhuko_debit = (float) $row->amount;
+        }
+
+        return collect($balances)->map(function ($row) {
+            $row->tree_cutting_credit = round($row->tree_cutting_credit, 3);
+            $row->casting_receive_credit = round($row->casting_receive_credit, 3);
+            $row->bhuko_debit = round($row->bhuko_debit, 3);
+            $row->available_balance = round($row->tree_cutting_credit + $row->casting_receive_credit - $row->bhuko_debit, 3);
+            $row->branch_name = \App\Services\ReportBranches::name($row->company_id);
+
+            return $row;
+        })->sortBy([['worker_name', 'asc'], ['company_id', 'asc']])->values();
     }
 
     public function stockPositionDetails(Request $request, $slug)
@@ -547,7 +664,9 @@ class ReportController extends Controller
         $summary = $this->stockPositionDetailSummary($rows);
         $itemName = optional($rows->first())->item_name ?: 'Stock Details';
         $stockTypeName = $this->stockPositionStockTypeName($request->input('stock_type'));
-        $customerName = optional($rows->first())->customer_name ?: '-';
+        $customerName = $request->filled('customer_id')
+            ? (Customer::whereIn('company_id', \App\Services\ReportBranches::ids($company))->whereKey((int) $request->customer_id)->value('name') ?: 'Selected Party')
+            : 'All Parties';
 
         return view('company.reports.stock_position_details', compact(
             'company',
@@ -567,7 +686,9 @@ class ReportController extends Controller
         $summary = $this->stockPositionDetailSummary($rows);
         $itemName = optional($rows->first())->item_name ?: 'Stock Details';
         $stockTypeName = $this->stockPositionStockTypeName($request->input('stock_type'));
-        $customerName = optional($rows->first())->customer_name ?: '-';
+        $customerName = $request->filled('customer_id')
+            ? (Customer::whereIn('company_id', \App\Services\ReportBranches::ids($company))->whereKey((int) $request->customer_id)->value('name') ?: 'Selected Party')
+            : 'All Parties';
 
         return Pdf::loadView('company.reports.pdf.stock_position_details', compact(
             'company',
@@ -1983,6 +2104,34 @@ class ReportController extends Controller
             ])
             ->groupBy('cav.company_id', 'cavi.product_id', 'items.item_name', 'cavi.item_name', 'cav.customer_id', 'customers.name');
 
+        $directJobworkReceivedStock = DB::table('jobwork_receive_items as jri')
+            ->join('jobwork_receives as jr', 'jr.id', '=', 'jri.jobwork_receive_id')
+            ->join('items', 'items.id', '=', 'jri.item_id')
+            ->join('customers', 'customers.id', '=', 'jr.customer_id')
+            ->leftJoinSub(app(\App\Services\JobworkRawStock::class)->consumption(\App\Services\ReportBranches::ids($company))->whereNull('a.voucher_item_id'), 'raw_direct_used', 'raw_direct_used.direct_receive_item_id', '=', 'jri.id')
+            ->whereIn('jr.company_id', \App\Services\ReportBranches::ids($company))
+            ->where('jr.receive_type', 'direct')
+            ->whereNull('jr.jobwork_issue_id')
+            ->when($request->filled('item_id'), fn ($q) => $q->where('jri.item_id', (int) $request->item_id))
+            ->when($request->filled('customer_id'), fn ($q) => $q->where('jr.customer_id', (int) $request->customer_id))
+            ->select([
+                'jri.item_id',
+                'items.item_name',
+                DB::raw("'customer_received' as stock_type"),
+                DB::raw("'Direct Jobwork Receive' as stock_type_name"),
+                'jr.customer_id',
+                'customers.name as customer_name',
+                DB::raw('SUM(CASE WHEN COALESCE(jri.receive_net_wt,0) - COALESCE(raw_direct_used.used_net,0) <= 0.0005 THEN 0 WHEN COALESCE(jri.receive_qty_pcs, 0) > 0 THEN jri.receive_qty_pcs ELSE 1 END) as qty_pcs'),
+                DB::raw('SUM(COALESCE(jri.receive_gross_wt, 0) * CASE WHEN COALESCE(jri.receive_net_wt,0) > 0 THEN GREATEST(jri.receive_net_wt - COALESCE(raw_direct_used.used_net,0),0) / jri.receive_net_wt ELSE 1 END) as gross_weight'),
+                DB::raw('SUM(COALESCE(jri.other_wt, 0) * CASE WHEN COALESCE(jri.receive_net_wt,0) > 0 THEN GREATEST(jri.receive_net_wt - COALESCE(raw_direct_used.used_net,0),0) / jri.receive_net_wt ELSE 1 END) as other_weight'),
+                DB::raw('SUM(GREATEST(COALESCE(jri.receive_net_wt, 0) - COALESCE(raw_direct_used.used_net,0),0)) as net_weight'),
+                DB::raw('SUM(COALESCE(jri.receive_fine_wt, 0) * CASE WHEN COALESCE(jri.receive_net_wt,0) > 0 THEN GREATEST(jri.receive_net_wt - COALESCE(raw_direct_used.used_net,0),0) / jri.receive_net_wt ELSE 1 END) as fine_weight'),
+                DB::raw('SUM(COALESCE(jri.labour_amount, 0) * CASE WHEN COALESCE(jri.receive_net_wt,0) > 0 THEN GREATEST(jri.receive_net_wt - COALESCE(raw_direct_used.used_net,0),0) / jri.receive_net_wt ELSE 1 END) as labour_amount'),
+                DB::raw('SUM(COALESCE(jri.other_amt, 0) * CASE WHEN COALESCE(jri.receive_net_wt,0) > 0 THEN GREATEST(jri.receive_net_wt - COALESCE(raw_direct_used.used_net,0),0) / jri.receive_net_wt ELSE 1 END) as other_amount'),
+                'jr.company_id',
+            ])
+            ->groupBy('jr.company_id', 'jri.item_id', 'items.item_name', 'jr.customer_id', 'customers.name');
+
         $castingSortingStock = DB::table('casting_sorting_items as csi')
             ->join('items', 'items.id', '=', 'csi.item_id')
             ->whereIn('csi.company_id', \App\Services\ReportBranches::ids($company))
@@ -2015,8 +2164,55 @@ class ReportController extends Controller
             ])
             ->groupBy('csi.company_id', 'csi.item_id', 'items.item_name', 'csi.stock_type');
 
+        // Other metal entered on a Casting Metal Issue is an actual raw-stock
+        // outflow. Keep it as a negative row so the item's position reflects
+        // copper (or another selected metal) already consumed in casting.
+        $castingOtherMetalConsumption = DB::table('casting_metal_issue_items as cmii')
+            ->join('vacuum_vouchers as vv', function ($join) {
+                $join->on('vv.id', '=', 'cmii.vacuum_voucher_id')
+                    ->on('vv.company_id', '=', 'cmii.company_id');
+            })
+            ->join('items as item', function ($join) {
+                $join->on('item.id', '=', 'cmii.other_metal_item_id')
+                    ->on('item.company_id', '=', 'cmii.company_id');
+            })
+            ->whereIn('cmii.company_id', \App\Services\ReportBranches::ids($company))
+            ->whereNotNull('cmii.other_metal_item_id')
+            ->where('cmii.other_metal', '>', 0)
+            ->when($request->filled('item_id'), fn ($query) => $query->where('cmii.other_metal_item_id', (int) $request->item_id))
+            ->when($request->filled('customer_id'), fn ($query) => $query->whereRaw('1 = 0'))
+            ->select([
+                'cmii.other_metal_item_id as item_id',
+                'item.item_name',
+                DB::raw("'customer_received' as stock_type"),
+                DB::raw("'Casting Metal Issue (O/M)' as stock_type_name"),
+                DB::raw('NULL as customer_id'),
+                DB::raw('NULL as customer_name'),
+                DB::raw('0 as qty_pcs'),
+                DB::raw('-SUM(COALESCE(cmii.other_metal, 0)) as gross_weight'),
+                DB::raw('0 as other_weight'),
+                DB::raw('-SUM(COALESCE(cmii.other_metal, 0)) as net_weight'),
+                DB::raw('-SUM(COALESCE(cmii.other_metal, 0)) as fine_weight'),
+                DB::raw('0 as labour_amount'),
+                DB::raw('0 as other_amount'),
+                'cmii.company_id',
+            ])
+            ->groupBy('cmii.company_id', 'cmii.other_metal_item_id', 'item.item_name');
+
+        $openingStock = DB::table('items')
+            ->whereIn('company_id', \App\Services\ReportBranches::ids($company))
+            ->where('opening_balance_weight', '>', 0)
+            ->when($request->filled('item_id'), fn ($q) => $q->where('id', (int) $request->item_id))
+            ->when($request->filled('customer_id'), fn ($q) => $q->whereRaw('1 = 0'))
+            ->selectRaw("id as item_id, item_name, 'raw_material' as stock_type, 'Item Opening Balance' as stock_type_name,
+                NULL as customer_id, '-' as customer_name, 0 as qty_pcs,
+                CASE WHEN opening_balance_side = 'cr' THEN opening_balance_weight ELSE -opening_balance_weight END as gross_weight,
+                0 as other_weight,
+                CASE WHEN opening_balance_side = 'cr' THEN opening_balance_weight ELSE -opening_balance_weight END as net_weight,
+                0 as fine_weight, 0 as labour_amount, 0 as other_amount, company_id");
+
         $grouped = DB::query()
-            ->fromSub($labelStock->unionAll($customerReceivedStock)->unionAll($castingSortingStock)->unionAll(
+            ->fromSub($labelStock->unionAll($customerReceivedStock)->unionAll($directJobworkReceivedStock)->unionAll($castingSortingStock)->unionAll($castingOtherMetalConsumption)->unionAll($openingStock)->unionAll(
                 app(\App\Services\JobworkRawStock::class)->debtReport(\App\Services\ReportBranches::ids($company), false, true)
                     ->when($request->filled('item_id'), fn($q) => $q->where('debt.item_id', (int) $request->item_id))
                     ->when($request->filled('customer_id'), fn($q) => $q->whereRaw('1 = 0'))
@@ -2038,9 +2234,27 @@ class ReportController extends Controller
                 'stock_rows.company_id',
             ])
             ->groupBy('stock_rows.company_id', 'stock_rows.item_id', 'stock_rows.item_name', 'stock_rows.stock_type', 'stock_rows.stock_type_name', 'stock_rows.customer_id', 'stock_rows.customer_name');
-        return DB::query()->fromSub($grouped, 'stock_group')->select('stock_group.*')
+        $sourceRows = DB::query()->fromSub($grouped, 'stock_group')->select('stock_group.*')
             ->when($request->filled('stock_type'), fn ($query) => $query->where('stock_group.stock_type', $request->input('stock_type')))
             ->selectRaw("CASE WHEN stock_type = 'finished_item' THEN (SELECT COALESCE(SUM(GREATEST(COALESCE(img.available_quantity, CASE WHEN img.is_sold = 1 THEN 0 ELSE COALESCE(img.quantity, 1) END), 0)), 0) FROM item_sets img WHERE img.company_id = stock_group.company_id AND img.item_id = stock_group.item_id AND img.is_final = 1 AND img.is_sold = 0 AND COALESCE(NULLIF(img.supplier_person, ''), '-') = stock_group.customer_name AND NULLIF(TRIM(img.image_path), '') IS NOT NULL) ELSE 0 END as with_image");
+
+        // The main report is one balance row per item and branch. The source
+        // types and parties remain summarized here; clicking the item opens its
+        // receipt-level detail ledger.
+        return DB::query()->fromSub($sourceRows, 'stock_group')
+            ->selectRaw("stock_group.item_id, stock_group.item_name,
+                GROUP_CONCAT(DISTINCT stock_group.stock_type_name ORDER BY stock_group.stock_type_name SEPARATOR ', ') as stock_type_name,
+                GROUP_CONCAT(DISTINCT stock_group.customer_name ORDER BY stock_group.customer_name SEPARATOR ', ') as customer_name,
+                SUM(stock_group.qty_pcs) as qty_pcs,
+                SUM(stock_group.gross_weight) as gross_weight,
+                SUM(stock_group.other_weight) as other_weight,
+                SUM(stock_group.net_weight) as net_weight,
+                SUM(stock_group.fine_weight) as fine_weight,
+                SUM(stock_group.labour_amount) as labour_amount,
+                SUM(stock_group.other_amount) as other_amount,
+                SUM(stock_group.with_image) as with_image,
+                stock_group.company_id")
+            ->groupBy('stock_group.company_id', 'stock_group.item_id', 'stock_group.item_name');
     }
 
     private function stockPositionSummary(Company $company, Request $request): array
@@ -2163,6 +2377,86 @@ class ReportController extends Controller
                     ->orderByDesc('cavi.id')
                     ->get()
             );
+
+            $rows = $rows->merge(
+                DB::table('jobwork_receive_items as jri')
+                    ->join('jobwork_receives as jr', 'jr.id', '=', 'jri.jobwork_receive_id')
+                    ->join('items', 'items.id', '=', 'jri.item_id')
+                    ->join('customers', 'customers.id', '=', 'jr.customer_id')
+                    ->leftJoinSub(app(\App\Services\JobworkRawStock::class)->consumption(\App\Services\ReportBranches::ids($company))->whereNull('a.voucher_item_id'), 'raw_direct_used', 'raw_direct_used.direct_receive_item_id', '=', 'jri.id')
+                    ->whereIn('jr.company_id', \App\Services\ReportBranches::ids($company))
+                    ->where('jr.receive_type', 'direct')
+                    ->whereNull('jr.jobwork_issue_id')
+                    ->where('jri.item_id', $itemId)
+                    ->when($customerId !== null, fn ($q) => $q->where('jr.customer_id', $customerId))
+                    ->select([
+                        'jr.company_id',
+                        DB::raw("'Direct Jobwork Receive' as source"),
+                        DB::raw('jr.receive_date as source_date'),
+                        'jr.receive_no as reference_no',
+                        'items.item_name',
+                        DB::raw("'Direct Jobwork Receive' as stock_type_name"),
+                        'customers.name as customer_name',
+                        DB::raw('NULL as label_code'),
+                        DB::raw('NULL as huid'),
+                        DB::raw('NULL as size'),
+                        DB::raw('CASE WHEN COALESCE(jri.receive_net_wt,0) - COALESCE(raw_direct_used.used_net,0) <= 0.0005 THEN 0 WHEN COALESCE(jri.receive_qty_pcs, 0) > 0 THEN jri.receive_qty_pcs ELSE 1 END as qty_pcs'),
+                        DB::raw('COALESCE(jri.receive_gross_wt, 0) * CASE WHEN COALESCE(jri.receive_net_wt,0) > 0 THEN GREATEST(jri.receive_net_wt - COALESCE(raw_direct_used.used_net,0),0) / jri.receive_net_wt ELSE 1 END as gross_weight'),
+                        DB::raw('COALESCE(jri.other_wt, 0) * CASE WHEN COALESCE(jri.receive_net_wt,0) > 0 THEN GREATEST(jri.receive_net_wt - COALESCE(raw_direct_used.used_net,0),0) / jri.receive_net_wt ELSE 1 END as other_weight'),
+                        DB::raw('GREATEST(COALESCE(jri.receive_net_wt, 0) - COALESCE(raw_direct_used.used_net,0),0) as net_weight'),
+                        DB::raw('COALESCE(jri.receive_fine_wt, 0) * CASE WHEN COALESCE(jri.receive_net_wt,0) > 0 THEN GREATEST(jri.receive_net_wt - COALESCE(raw_direct_used.used_net,0),0) / jri.receive_net_wt ELSE 1 END as fine_weight'),
+                        DB::raw('COALESCE(jri.labour_amount, 0) * CASE WHEN COALESCE(jri.receive_net_wt,0) > 0 THEN GREATEST(jri.receive_net_wt - COALESCE(raw_direct_used.used_net,0),0) / jri.receive_net_wt ELSE 1 END as labour_amount'),
+                        DB::raw('COALESCE(jri.other_amt, 0) * CASE WHEN COALESCE(jri.receive_net_wt,0) > 0 THEN GREATEST(jri.receive_net_wt - COALESCE(raw_direct_used.used_net,0),0) / jri.receive_net_wt ELSE 1 END as other_amount'),
+                        'jri.remarks',
+                    ])
+                    ->orderByDesc('jr.receive_date')
+                    ->orderByDesc('jri.id')
+                    ->get()
+            );
+        }
+
+        if (in_array($stockType, ['all', 'customer_received'], true) && $customerId === null) {
+            $rows = $rows->merge(
+                DB::table('casting_metal_issue_items as cmii')
+                    ->join('vacuum_vouchers as vv', function ($join) {
+                        $join->on('vv.id', '=', 'cmii.vacuum_voucher_id')
+                            ->on('vv.company_id', '=', 'cmii.company_id');
+                    })
+                    ->join('items', function ($join) {
+                        $join->on('items.id', '=', 'cmii.other_metal_item_id')
+                            ->on('items.company_id', '=', 'cmii.company_id');
+                    })
+                    ->leftJoin('job_workers as worker', function ($join) {
+                        $join->on('worker.id', '=', 'vv.job_worker_id')
+                            ->on('worker.company_id', '=', 'vv.company_id');
+                    })
+                    ->whereIn('cmii.company_id', \App\Services\ReportBranches::ids($company))
+                    ->where('cmii.other_metal_item_id', $itemId)
+                    ->where('cmii.other_metal', '>', 0)
+                    ->select([
+                        'cmii.company_id',
+                        DB::raw("'Casting Metal Issue (O/M) - Stock Used' as source"),
+                        DB::raw('COALESCE(cmii.issued_at, cmii.created_at) as source_date'),
+                        'vv.voucher_no as reference_no',
+                        'items.item_name',
+                        DB::raw("'Casting Metal Issue (O/M)' as stock_type_name"),
+                        DB::raw("CONCAT('Worker: ', COALESCE(worker.name, '-')) as customer_name"),
+                        DB::raw('NULL as label_code'),
+                        DB::raw('NULL as huid'),
+                        DB::raw('NULL as size'),
+                        DB::raw('0 as qty_pcs'),
+                        DB::raw('-COALESCE(cmii.other_metal, 0) as gross_weight'),
+                        DB::raw('0 as other_weight'),
+                        DB::raw('-COALESCE(cmii.other_metal, 0) as net_weight'),
+                        DB::raw('-COALESCE(cmii.other_metal, 0) as fine_weight'),
+                        DB::raw('0 as labour_amount'),
+                        DB::raw('0 as other_amount'),
+                        DB::raw("CONCAT('Casting O/M material used: ', items.item_name) as remarks"),
+                    ])
+                    ->orderByDesc(DB::raw('COALESCE(cmii.issued_at, cmii.created_at)'))
+                    ->orderByDesc('cmii.id')
+                    ->get()
+            );
         }
 
         if (in_array($stockType, ['all', 'raw_material', 'finished_item', 'scrap', 'repair'], true) && $customerId === null) {
@@ -2199,6 +2493,54 @@ class ReportController extends Controller
             );
         }
 
+        if ($stockType === 'all' && $customerId === null) {
+            $shortages = app(\App\Services\JobworkRawStock::class)
+                ->debtReport(\App\Services\ReportBranches::ids($company), false, true)
+                ->where('debt.item_id', $itemId)
+                ->get();
+
+            foreach ($shortages as $shortage) {
+                $rows->push((object) [
+                    'source' => 'Uncovered Jobwork Issue',
+                    'source_date' => null,
+                    'reference_no' => '-',
+                    'item_name' => $shortage->item_name,
+                    'stock_type_name' => $shortage->stock_type_name,
+                    'customer_name' => '-',
+                    'label_code' => null,
+                    'huid' => null,
+                    'size' => null,
+                    'qty_pcs' => 0,
+                    'gross_weight' => $shortage->gross_weight,
+                    'other_weight' => $shortage->other_weight,
+                    'net_weight' => $shortage->net_weight,
+                    'fine_weight' => $shortage->fine_weight,
+                    'labour_amount' => $shortage->labour_amount,
+                    'other_amount' => $shortage->other_amount,
+                    'remarks' => 'Issued weight not covered by recorded raw receipts',
+                    'company_id' => $shortage->company_id,
+                    'image_path' => null,
+                ]);
+            }
+        }
+
+        if (in_array($stockType, ['all', 'raw_material'], true) && $customerId === null) {
+            $openingItems = DB::table('items')->whereIn('company_id', \App\Services\ReportBranches::ids($company))
+                ->where('id', $itemId)->where('opening_balance_weight', '>', 0)->get();
+            foreach ($openingItems as $opening) {
+                $weight = (float) $opening->opening_balance_weight * ($opening->opening_balance_side === 'cr' ? 1 : -1);
+                $rows->push((object) [
+                    'source' => 'Item Opening Balance', 'source_date' => $opening->created_at, 'reference_no' => '-',
+                    'item_name' => $opening->item_name, 'stock_type_name' => 'Item Opening Balance',
+                    'customer_name' => '-', 'label_code' => null, 'huid' => null, 'size' => null,
+                    'qty_pcs' => 0, 'gross_weight' => $weight, 'other_weight' => 0, 'net_weight' => $weight,
+                    'fine_weight' => 0, 'labour_amount' => 0, 'other_amount' => 0,
+                    'remarks' => strtoupper($opening->opening_balance_side) . ' opening balance',
+                    'company_id' => $opening->company_id, 'image_path' => null,
+                ]);
+            }
+        }
+
         $rows->each(function ($row) { $row->has_image = trim((string)($row->image_path ?? '')) !== ''; });
         $request->attributes->set('stock_image_counts', ['with_image'=>(int)$rows->where('has_image', true)->sum('qty_pcs'), 'without_image'=>(int)$rows->where('has_image', false)->sum('qty_pcs')]);
         if (in_array($request->input('image_status'), ['with','without'], true)) $rows = $rows->where('has_image', $request->input('image_status') === 'with');
@@ -2223,7 +2565,7 @@ class ReportController extends Controller
 
         return in_array($stockType, ['all', 'finished_item', 'customer_received', 'raw_material', 'scrap', 'repair'], true)
             ? $stockType
-            : 'finished_item';
+            : 'all';
     }
 
     private function stockPositionStockTypeName(?string $stockType): string

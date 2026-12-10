@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Company;
 use App\Http\Controllers\Controller;
 use App\Models\Company;
 use App\Services\JobworkRawStock;
+use App\Services\CastingJobworkStock;
 use App\Models\Item;
 use App\Models\JobworkIssue;
 use App\Models\OtherCharge;
@@ -16,6 +17,7 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\Rule;
+use Illuminate\Validation\ValidationException;
 use Symfony\Component\HttpFoundation\StreamedResponse;
 use Yajra\DataTables\Facades\DataTables;
 
@@ -38,6 +40,8 @@ class JobworkIssueController extends Controller
         if ($request->ajax() || $request->filled('export')) {
             $rows = $this->baseQuery($company, $request);
 
+            $workerSilverBalanceCache = [];
+            $silverSettledCache = [];
             $table = DataTables::of($rows)
                 ->filter(function ($query) use ($request) {
                     $this->applySearchFilter($query, trim((string) data_get($request->input('search'), 'value', '')));
@@ -46,7 +50,23 @@ class JobworkIssueController extends Controller
                 ->addColumn('company_name', fn ($row) => $selectedCompanies[$row->company_id]->name)
                 ->addColumn('company_id', fn ($row) => $row->company_id)
                 ->addColumn('jobworker_name', fn($row) => $row->jobWorker?->name ?? '-')
+                ->addColumn('casting_source_voucher', fn($row) => $this->castingAllocationLabel($row))
                 ->addColumn('production_step_name', fn($row) => $row->productionStep?->name ?? '-')
+                ->addColumn('casting_silver_settled_view', function ($row) use (&$silverSettledCache) {
+                    if (!str_contains(strtolower((string) ($row->productionStep?->name ?? '')), 'cast')) return '-';
+                    $key = (int) $row->company_id . ':' . (int) $row->id;
+                    $weight = $silverSettledCache[$key] ??= (float) DB::table('casting_worker_silver_ledger')
+                        ->where('company_id', $row->company_id)->where('source_type', 'jobwork_issue')
+                        ->where('source_id', $row->id)->where('entry_type', 'credit')->sum('weight');
+                    return number_format($weight, 3, '.', '');
+                })
+                ->addColumn('worker_silver_udhar_view', function ($row) use (&$workerSilverBalanceCache) {
+                    if (!str_contains(strtolower((string) ($row->productionStep?->name ?? '')), 'cast') || !$row->job_worker_id) return '-';
+                    $key = (int) $row->company_id . ':' . (int) $row->job_worker_id;
+                    $balance = $workerSilverBalanceCache[$key] ??= app(\App\Services\CastingWorkerSilverLedger::class)
+                        ->balance((int) $row->company_id, (int) $row->job_worker_id);
+                    return number_format($balance > 0.0005 ? -$balance : 0, 3, '.', '');
+                })
                 ->addColumn('jobwork_date_view', fn($row) => optional($row->jobwork_date)->format('d-m-Y') ?? '-')
                 ->addColumn('gross_wt_sum', fn($row) => number_format((float) ($row->gross_wt_sum ?? 0), 3, '.', ''))
                 ->addColumn('net_wt_sum', fn($row) => number_format((float) ($row->net_wt_sum ?? 0), 3, '.', ''))
@@ -91,9 +111,11 @@ class JobworkIssueController extends Controller
             ->where('company_id', $company->id)
             ->with([
                 'jobWorker:id,name',
+                'castingVoucher:id,voucher_no',
+                'castingStockAllocations.castingVoucher:id,voucher_no',
                 'productionStep:id,name',
                 'createdByUser:id,name',
-                'items.item:id,item_name',
+                'items.item:id,item_name,item_code,metal,jobwork_item_type',
                 'items.otherCharge:id,other_charge',
             ])
             ->withSum('items as gross_wt_sum', 'gross_wt')
@@ -103,7 +125,21 @@ class JobworkIssueController extends Controller
             ->withSum('items as total_amt_sum', 'total_amt')
             ->findOrFail($id);
 
-        return view('company.jobwork_issue.show', compact('company', 'row'));
+        $castingWorkerPendingSilver = app(CastingJobworkStock::class)
+            ->pendingSilverByWorker((int) $company->id, [(int) $row->job_worker_id])[(int) $row->job_worker_id] ?? 0;
+        $silverLedger = app(\App\Services\CastingWorkerSilverLedger::class);
+        $castingWorkerEmergencySilverBalance = $row->job_worker_id
+            ? $silverLedger->balance((int) $company->id, (int) $row->job_worker_id)
+            : 0.0;
+        $castingEmergencySilverSettled = (float) DB::table('casting_worker_silver_ledger')
+            ->where('company_id', $company->id)
+            ->where('job_worker_id', $row->job_worker_id)
+            ->where('source_type', 'jobwork_issue')
+            ->where('source_id', $row->id)
+            ->where('entry_type', 'credit')
+            ->sum('weight');
+
+        return view('company.jobwork_issue.show', compact('company', 'row', 'castingWorkerPendingSilver', 'castingWorkerEmergencySilverBalance', 'castingEmergencySilverSettled'));
     }
 
     public function create($slug)
@@ -113,7 +149,7 @@ class JobworkIssueController extends Controller
         $productionSteps = ProductionStep::where('company_id', $company->id)->where('status', true)->orderBy('name')->get(['id', 'name']);
         $items = Item::where('company_id', $company->id)
             ->orderBy('item_name')
-            ->get(['id', 'item_name', 'outward_purity', 'inward_purity', 'jobwork_item_type']);
+            ->get(['id', 'item_name', 'outward_purity', 'inward_purity', 'jobwork_item_type', 'metal']);
         $rawAvailable = app(JobworkRawStock::class)->available((int) $company->id);
         foreach ($items as $item) {
             $item->raw_available_net = $rawAvailable[$item->id] ?? 0;
@@ -134,7 +170,12 @@ class JobworkIssueController extends Controller
             'is_selected',
         ]);
 
-        return view('company.jobwork_issue.create', compact('company', 'jobWorkers', 'productionSteps', 'items', 'otherCharges'));
+        $castingWorkerBalances = app(CastingJobworkStock::class)
+            ->workerBalances((int) $company->id, $jobWorkers->pluck('id'));
+        $castingEmergencySilverBalances = app(\App\Services\CastingWorkerSilverLedger::class)
+            ->balancesForWorkers((int) $company->id, $jobWorkers->pluck('id'));
+
+        return view('company.jobwork_issue.create', compact('company', 'jobWorkers', 'productionSteps', 'items', 'otherCharges', 'castingWorkerBalances', 'castingEmergencySilverBalances'));
     }
 
     public function store(Request $request, $slug)
@@ -149,6 +190,7 @@ class JobworkIssueController extends Controller
                 'voucher_no' => $this->generateVoucherNo($company->id, $validated['jobwork_date']),
                 'jobwork_date' => $validated['jobwork_date'],
                 'job_worker_id' => $validated['job_worker_id'],
+                'casting_voucher_id' => null,
                 'production_step_id' => $validated['production_step_id'],
                 'remarks' => $validated['remarks'] ?? null,
                 'created_by' => auth()->id(),
@@ -172,6 +214,9 @@ class JobworkIssueController extends Controller
                     'total_amt' => (float) ($row['total_amt'] ?? 0),
                 ]);
             }
+            app(\App\Services\CastingWorkerSilverLedger::class)
+                ->rebuildJobworkCredits((int) $company->id, (int) $issue->job_worker_id);
+            app(CastingJobworkStock::class)->rebuildWorkerAllocations((int) $company->id, (int) $issue->job_worker_id);
             app(JobworkRawStock::class)->syncIssue($issue, true);
         });
 
@@ -190,7 +235,7 @@ class JobworkIssueController extends Controller
         $productionSteps = ProductionStep::where('company_id', $company->id)->where('status', true)->orderBy('name')->get(['id', 'name']);
         $items = Item::where('company_id', $company->id)
             ->orderBy('item_name')
-            ->get(['id', 'item_name', 'outward_purity', 'inward_purity', 'jobwork_item_type']);
+            ->get(['id', 'item_name', 'outward_purity', 'inward_purity', 'jobwork_item_type', 'metal']);
         $rawAvailable = app(JobworkRawStock::class)->available((int) $company->id);
         foreach ($items as $item) {
             $item->raw_available_net = $rawAvailable[$item->id] ?? 0;
@@ -211,7 +256,12 @@ class JobworkIssueController extends Controller
             'is_selected',
         ]);
 
-        return view('company.jobwork_issue.create', compact('company', 'data', 'jobWorkers', 'productionSteps', 'items', 'otherCharges'));
+        $castingWorkerBalances = app(CastingJobworkStock::class)
+            ->workerBalances((int) $company->id, $jobWorkers->pluck('id'), (int) $data->id);
+        $castingEmergencySilverBalances = app(\App\Services\CastingWorkerSilverLedger::class)
+            ->balancesForWorkers((int) $company->id, $jobWorkers->pluck('id'), (int) $data->id);
+
+        return view('company.jobwork_issue.create', compact('company', 'data', 'jobWorkers', 'productionSteps', 'items', 'otherCharges', 'castingWorkerBalances', 'castingEmergencySilverBalances'));
     }
 
     public function update(Request $request, $slug, $encryptedId)
@@ -223,12 +273,15 @@ class JobworkIssueController extends Controller
 
         DB::transaction(function () use ($issue, $validated, $request) {
             app(JobworkRawStock::class)->lock((int) $issue->company_id);
+            $oldWorkerId = (int) $issue->job_worker_id;
             $actor = $request->user();
             $isCompanyAdmin = $actor && (strtolower((string) $actor->role) === 'company_admin' || $actor->hasRole('company_admin'));
             $existingIds = app(JobworkRawStock::class)->guardIssueUpdate($issue, $validated, $isCompanyAdmin);
+            DB::table('jobwork_issue_casting_allocations')->where('jobwork_issue_id', $issue->id)->delete();
             $issue->update([
                 'jobwork_date' => $validated['jobwork_date'],
                 'job_worker_id' => $validated['job_worker_id'],
+                'casting_voucher_id' => null,
                 'production_step_id' => $validated['production_step_id'],
                 'remarks' => $validated['remarks'] ?? null,
                 'updated_by' => auth()->id(),
@@ -236,7 +289,19 @@ class JobworkIssueController extends Controller
             ]);
 
             $this->syncIssueItems($issue, $validated['items']);
-            app(JobworkRawStock::class)->syncIssue($issue, true, $existingIds);
+            $castingStock = app(CastingJobworkStock::class);
+            $silverLedger = app(\App\Services\CastingWorkerSilverLedger::class);
+            $silverLedger->rebuildJobworkCredits((int) $issue->company_id, $oldWorkerId);
+            if ((int) $issue->job_worker_id !== $oldWorkerId) {
+                $silverLedger->rebuildJobworkCredits((int) $issue->company_id, (int) $issue->job_worker_id);
+            }
+            $castingStock->rebuildWorkerAllocations((int) $issue->company_id, $oldWorkerId);
+            if ((int) $issue->job_worker_id !== $oldWorkerId) {
+                $castingStock->rebuildWorkerAllocations((int) $issue->company_id, (int) $issue->job_worker_id);
+            }
+            // Recalculate this voucher's raw-material allocations on save so newly
+            // supported Direct Jobwork Receive lots are picked up for existing issues.
+            app(JobworkRawStock::class)->syncIssue($issue, true);
         });
 
         return redirect()
@@ -253,7 +318,11 @@ class JobworkIssueController extends Controller
         DB::transaction(function () use ($issue) {
             app(JobworkRawStock::class)->lock((int) $issue->company_id);
             app(JobworkRawStock::class)->guardIssueEdit($issue);
+            $workerId = (int) $issue->job_worker_id;
+            $companyId = (int) $issue->company_id;
             $issue->delete();
+            app(\App\Services\CastingWorkerSilverLedger::class)->rebuildJobworkCredits($companyId, $workerId);
+            app(CastingJobworkStock::class)->rebuildWorkerAllocations($companyId, $workerId);
         });
 
         if ($request->ajax()) {
@@ -287,17 +356,18 @@ class JobworkIssueController extends Controller
 
         $row = JobworkIssue::query()
             ->where('company_id', $company->id)
-            ->with(['jobWorker:id,name', 'productionStep:id,name', 'createdByUser:id,name', 'items.item:id,item_name', 'items.otherCharge:id,other_charge'])
+            ->with(['jobWorker:id,name', 'castingVoucher:id,voucher_no', 'castingStockAllocations.castingVoucher:id,voucher_no', 'productionStep:id,name', 'createdByUser:id,name', 'items.item:id,item_name,jobwork_item_type', 'items.otherCharge:id,other_charge'])
             ->findOrFail($id);
 
         return response()->streamDownload(function () use ($row) {
             $out = fopen('php://output', 'w');
-            fputcsv($out, ['Voucher No', 'Voucher Date', 'Jobworker', 'Production Step', 'Item', 'Other Charge', 'Gross Wt', 'Other Wt', 'Net Wt', 'Fine Wt', 'Qty', 'Purity', 'Net Purity', 'Total Amt', 'Remarks']);
+            fputcsv($out, ['Voucher No', 'Voucher Date', 'Jobworker', 'Casting Source Voucher(s)', 'Production Step', 'Item', 'Other Charge', 'Gross Wt', 'Other Wt', 'Net Wt', 'Fine Wt', 'Qty', 'Purity', 'Net Purity', 'Total Amt', 'Remarks']);
             foreach ($row->items as $i) {
                 fputcsv($out, [
                     $row->voucher_no,
                     $this->excelText(optional($row->jobwork_date)?->format('d-m-Y')),
                     $row->jobWorker?->name ?? '-',
+                    $this->castingAllocationLabel($row),
                     $row->productionStep?->name ?? '-',
                     $i->item?->item_name ?? '-',
                     $i->otherCharge?->other_charge ?? '-',
@@ -325,14 +395,26 @@ class JobworkIssueController extends Controller
 
         $row = JobworkIssue::query()
             ->where('company_id', $company->id)
-            ->with(['jobWorker:id,name', 'productionStep:id,name', 'createdByUser:id,name', 'items.item:id,item_name', 'items.otherCharge:id,other_charge'])
+            ->with(['jobWorker:id,name', 'castingVoucher:id,voucher_no', 'castingStockAllocations.castingVoucher:id,voucher_no', 'productionStep:id,name', 'createdByUser:id,name', 'items.item:id,item_name,jobwork_item_type', 'items.otherCharge:id,other_charge'])
             ->withSum('items as gross_wt_sum', 'gross_wt')
             ->withSum('items as net_wt_sum', 'net_wt')
             ->withSum('items as fine_wt_sum', 'fine_wt')
             ->withSum('items as total_amt_sum', 'total_amt')
             ->findOrFail($id);
 
-        return Pdf::loadView('company.jobwork_issue.pdf.show', compact('company', 'row'))
+        $silverLedger = app(\App\Services\CastingWorkerSilverLedger::class);
+        $castingWorkerEmergencySilverBalance = $row->job_worker_id
+            ? $silverLedger->balance((int) $company->id, (int) $row->job_worker_id)
+            : 0.0;
+        $castingEmergencySilverSettled = (float) DB::table('casting_worker_silver_ledger')
+            ->where('company_id', $company->id)
+            ->where('job_worker_id', $row->job_worker_id)
+            ->where('source_type', 'jobwork_issue')
+            ->where('source_id', $row->id)
+            ->where('entry_type', 'credit')
+            ->sum('weight');
+
+        return Pdf::loadView('company.jobwork_issue.pdf.show', compact('company', 'row', 'castingWorkerEmergencySilverBalance', 'castingEmergencySilverSettled'))
             ->setPaper('a4', 'portrait')
             ->download('jobwork_issue_' . $row->voucher_no . '.pdf');
     }
@@ -344,7 +426,7 @@ class JobworkIssueController extends Controller
             ->when($request->filled('voucher_id'), fn ($q) => $q->whereKey($request->integer('voucher_id')))
             ->whereIn('company_id', \App\Services\CompanyBranches::managementSelection($request, $company)->keys())
             ->select('jobwork_issues.*')
-            ->with(['jobWorker:id,name', 'productionStep:id,name', 'createdByUser:id,name', 'updatedByUser:id,name'])
+            ->with(['jobWorker:id,name', 'castingVoucher:id,voucher_no', 'castingStockAllocations.castingVoucher:id,voucher_no', 'productionStep:id,name', 'createdByUser:id,name', 'updatedByUser:id,name'])
             ->withSum('items as gross_wt_sum', 'gross_wt')
             ->withSum('items as net_wt_sum', 'net_wt')
             ->withSum('items as fine_wt_sum', 'fine_wt')
@@ -358,6 +440,23 @@ class JobworkIssueController extends Controller
             })
             ->latest('created_at')
             ->latest('id');
+    }
+
+    private function castingAllocationLabel(JobworkIssue $row): string
+    {
+        $vouchers = $row->castingStockAllocations
+            ->map(fn($allocation) => $allocation->castingVoucher?->voucher_no)
+            ->filter()
+            ->unique()
+            ->implode(', ');
+
+        if ($vouchers !== '') {
+            return $vouchers;
+        }
+
+        return str_contains(strtolower((string) $row->productionStep?->name), 'cast')
+            ? 'Pending allocation'
+            : '-';
     }
 
     private function applySearchFilter($query, string $search): void
@@ -387,7 +486,7 @@ class JobworkIssueController extends Controller
 
     private function validatePayload(Request $request, int $companyId, ?int $issueId = null): array
     {
-        return $request->validate([
+        $validated = $request->validate([
             'jobwork_date' => ['required', 'date'],
             'job_worker_id' => [
                 'required',
@@ -428,6 +527,8 @@ class JobworkIssueController extends Controller
             'items.*.remarks' => ['nullable', 'string'],
             'items.*.total_amt' => ['nullable', 'numeric'],
         ]);
+
+        return $validated;
     }
 
     private function generateVoucherNo(int $companyId, string $date): string

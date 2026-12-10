@@ -20,7 +20,16 @@ class CompanyProfileController extends Controller
             'opening_bank'=>'required|numeric|min:0|max:9999999999999999.99',
             'opening_gold_fine'=>'required|numeric|min:0|max:999999999999999.999',
             'opening_silver_fine'=>'required|numeric|min:0|max:999999999999999.999',
+            'opening_cash_side'=>'required|in:dr,cr',
+            'opening_bank_side'=>'required|in:dr,cr',
+            'opening_gold_fine_side'=>'required|in:dr,cr',
+            'opening_silver_fine_side'=>'required|in:dr,cr',
         ]);
+        foreach (['opening_cash', 'opening_bank', 'opening_gold_fine', 'opening_silver_fine'] as $field) {
+            // Positive asset balances are Dr; negative balances are Cr.
+            $data[$field] = ($data[$field . '_side'] === 'cr' ? -1 : 1) * (float) $data[$field];
+            unset($data[$field . '_side']);
+        }
         $company->forceFill($data)->save();
         return redirect()->route('company.profile.show', $slug)->with('opening_success', 'Company opening balances saved.');
     }

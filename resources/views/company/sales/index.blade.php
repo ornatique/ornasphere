@@ -161,6 +161,7 @@
 
 </div>
 
+@include('company.sales.partials.pdf_options_modal')
 @endsection
 
 

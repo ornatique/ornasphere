@@ -10,11 +10,16 @@ use Illuminate\Contracts\View\View;
 /** Reuses the web report calculations and branch scope for the company admin app. */
 class BranchReportApiController extends Controller
 {
-    private function authorizeOwnRegister(Request $request, string $permission = 'report-approval-outstanding-view'): void
+    private function authorizeOwnRegister(Request $request, string $permission = 'report-approval-return-register-view'): void
     {
         $user = $request->user();
         abort_unless($user && $user->company, 403);
-        abort_unless($user->hasRole('company_admin') || $user->hasAnyPermission([$permission]), 403);
+        $permissions = [$permission];
+        // Keep existing Register access for roles that were assigned the old shared permission.
+        if ($permission === 'report-approval-return-register-view') {
+            $permissions[] = 'report-approval-outstanding-view';
+        }
+        abort_unless($user->hasRole('company_admin') || $user->hasAnyPermission($permissions), 403);
         $slug = $user->company->slug;
         abort_if($request->has('report_branches') && $request->input('report_branches') !== $slug, 403, 'Use this endpoint for your own company only.');
         $request->merge(['report_branches' => $slug]);

@@ -8,7 +8,11 @@ use App\Models\Company;
 use App\Models\Customer;
 use App\Models\CustomerAdvanceLedger;
 use App\Models\CustomerAdvanceVoucher;
-use App\Models\Sale;
+use App\Services\AdvanceVoucherWriter;
+use App\Services\AdvanceLedgerHistoryPdf;
+use App\Models\Item;
+use Illuminate\Validation\ValidationException;
+use Illuminate\Support\Facades\Crypt;
 use Barryvdh\DomPDF\Facade\Pdf;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -16,6 +20,8 @@ use Illuminate\Support\Facades\Validator;
 
 class CustomerAdvanceApiController extends Controller
 {
+    public function __construct(private AdvanceVoucherWriter $writer = new AdvanceVoucherWriter()) {}
+
     public function customers(Request $request)
     {
         $company = $this->resolveCompany($request);
@@ -54,7 +60,7 @@ class CustomerAdvanceApiController extends Controller
         }
 
         $this->reconcileSaleSilverAdjustments($company->id, $customerId);
-        $balance = $this->getCustomerBalance($company->id, $customerId);
+        $balance = $this->writer->getCustomerBalance($company->id, $customerId);
         $openingBalance = app(\App\Services\PersonOpeningBalance::class)->read($customer);
 
         return response()->json([
@@ -95,6 +101,12 @@ class CustomerAdvanceApiController extends Controller
         $rows = CustomerAdvanceLedger::query()
             ->where('company_id', $company->id)
             ->where('customer_id', $customerId)
+            ->where(function ($query) {
+                $query->where('reference_type', '!=', 'sale')
+                    ->orWhere('entry_type', '!=', 'sale_adjust_cash')
+                    ->orWhere('cash_in', '>', 0)
+                    ->orWhere('cash_out', '>', 0);
+            })
             ->orderByDesc('entry_date')
             ->orderByDesc('created_at')
             ->orderByDesc('id')
@@ -110,9 +122,9 @@ class CustomerAdvanceApiController extends Controller
                 'entry_type_label' => $row->reference_type === 'person_opening'
                     ? 'Opening Balance'
                     : (($row->reference_type === 'sale' && $row->entry_type === 'sale_adjust_cash')
-                        ? 'Sale Cash Credit Applied'
+                        ? 'Sale Cash'
                         : (($row->reference_type === 'sale' && $row->entry_type === 'purchase_adjust_metal')
-                            ? 'Sale Fine Metal Credit Applied'
+                            ? 'Sale Metal'
                             : ucwords(str_replace('_', ' ', (string) $row->entry_type)))),
                 'reference_type' => (string) ($row->reference_type ?? ''),
                 'reference_id' => $row->reference_id === null ? null : (int) $row->reference_id,
@@ -143,7 +155,7 @@ class CustomerAdvanceApiController extends Controller
             ],
             'data' => $data,
             'balance' => array_merge(
-                $this->getCustomerBalance($company->id, $customerId),
+                $this->writer->getCustomerBalance($company->id, $customerId),
                 ['opening_balance' => app(\App\Services\PersonOpeningBalance::class)->read($customer)]
             ),
         ]);
@@ -207,7 +219,7 @@ class CustomerAdvanceApiController extends Controller
             'message' => 'Opening balance entry deleted successfully.',
             'deleted_entry' => $deletedEntry,
             'balance' => array_merge(
-                $this->getCustomerBalance((int) $company->id, $customerId),
+                $this->writer->getCustomerBalance((int) $company->id, $customerId),
                 ['opening_balance' => $customer
                     ? app(\App\Services\PersonOpeningBalance::class)->read($customer)
                     : null]
@@ -289,7 +301,7 @@ class CustomerAdvanceApiController extends Controller
             'message' => 'Voucher deleted and its linked party balance entries reversed.',
             'deleted_voucher' => $deletedVoucher,
             'balance' => array_merge(
-                $this->getCustomerBalance((int) $company->id, $customerId),
+                $this->writer->getCustomerBalance((int) $company->id, $customerId),
                 ['opening_balance' => $customer
                     ? app(\App\Services\PersonOpeningBalance::class)->read($customer)
                     : null]
@@ -345,7 +357,7 @@ class CustomerAdvanceApiController extends Controller
         ]);
     }
 
-    public function voucherShow(Request $request, int $id)
+    public function voucherShow(Request $request, string $id)
     {
         $company = $this->resolveCompany($request);
         if (!$company) {
@@ -354,7 +366,7 @@ class CustomerAdvanceApiController extends Controller
 
         $voucher = CustomerAdvanceVoucher::with(['customer', 'items'])
             ->where('company_id', $company->id)
-            ->find($id);
+            ->find(ctype_digit($id) ? (int) $id : CustomerAdvanceVoucher::decryptId($id));
 
         if (!$voucher) {
             return response()->json(['success' => false, 'message' => 'Voucher not found.'], 404);
@@ -365,6 +377,115 @@ class CustomerAdvanceApiController extends Controller
             'message' => 'Voucher fetched successfully.',
             'data' => $this->voucherPayload($voucher, true),
         ]);
+    }
+
+    public function updateVoucher(Request $request, string $id)
+    {
+        $company = $this->resolveCompany($request);
+        abort_unless($company, 404);
+        $user = $request->user();
+        abort_unless($user->hasRole('company_admin') || $user->hasAnyPermission(['sale-advance-edit', 'edit-sale-advance']), 403);
+        $voucherId = ctype_digit($id) ? (int) $id : CustomerAdvanceVoucher::decryptId($id);
+        $voucher = $this->writer->update($request, $company, $voucherId, function ($request, $voucher) {
+            $this->prepareVoucherUpdate($request, $voucher);
+        }, allowConversionOverdraft: false);
+
+        return response()->json([
+            'success' => true,
+            'message' => 'Voucher updated successfully.',
+            'data' => $this->voucherPayload($voucher->load(['customer', 'items']), true),
+            'balance' => $this->writer->getCustomerBalance($company->id, $voucher->customer_id),
+        ]);
+    }
+
+    private function prepareVoucherUpdate(Request $request, CustomerAdvanceVoucher $voucher): void
+    {
+        $request->validate([
+            'entry_type' => 'sometimes|required|in:item_receive,receive_amount,receive_metal,return_amount,purchase_adjust_amount,purchase_adjust_metal,convert_to_metal,convert_to_rupees',
+            'items' => 'sometimes|array|list|max:500',
+            'items.*' => 'required|array',
+            'items.*.id' => 'sometimes|required|integer|min:1|distinct',
+            'items.*.product_id' => 'nullable|integer|min:1',
+            'items.*.itemset_id' => 'nullable|integer|min:1',
+            'items.*.remarks' => 'nullable|string|max:255',
+            'items.*.apply_metal' => 'sometimes|boolean',
+            'items.*.apply_labour' => 'sometimes|boolean',
+            'advance_items_payload' => 'prohibited',
+        ]);
+        $request->mergeIfMissing([
+            'entry_date' => $request->input('voucher_date', $voucher->voucher_date->toDateString()),
+            'customer_id' => $voucher->customer_id,
+            'entry_type' => $voucher->entry_type,
+            'payment_mode' => $voucher->payment_mode,
+            'metal_type' => $voucher->metal_type,
+            'rate' => $voucher->rate,
+            'remarks' => $voucher->remarks,
+        ]);
+        if (($request->entry_type === 'item_receive') !== ($voucher->entry_type === 'item_receive')) {
+            throw ValidationException::withMessages(['entry_type' => 'An item receipt must keep its entry type.']);
+        }
+        if ($request->entry_type === $voucher->entry_type) {
+            $request->mergeIfMissing([
+                'amount' => $voucher->amount,
+                'fine_weight' => $voucher->entry_type === 'receive_metal' ? $voucher->metal_in : $voucher->metal_out,
+            ]);
+        }
+        if ($request->entry_type === 'convert_to_rupees') {
+            $request->merge(['amount' => $request->input('fine_weight')]);
+        }
+        $request->merge(['advance_items_payload' => json_encode($this->voucherEditItems($request, $voucher), JSON_THROW_ON_ERROR)]);
+    }
+
+    private function voucherEditItems(Request $request, CustomerAdvanceVoucher $voucher): array
+    {
+        $saved = $voucher->items()->get()->keyBy('id');
+        $rows = [];
+        $rules = ['gross_weight' => 'required|numeric|min:0', 'purity' => 'required|numeric|between:0,100'];
+        foreach (['other_weight', 'waste_percent', 'metal_rate', 'labour_rate', 'other_amount'] as $field) {
+            $rules[$field] = 'sometimes|numeric|min:0';
+        }
+        foreach ($request->input('items', $saved->map(fn ($line) => ['id' => $line->id])->values()->all()) as $index => $input) {
+            $line = isset($input['id']) ? $saved->get($input['id']) : null;
+            if (isset($input['id']) && !$line) {
+                throw ValidationException::withMessages(["items.$index.id" => 'Item does not belong to this voucher.']);
+            }
+            $row = $line?->getAttributes() ?? [];
+            unset($row['id']);
+            $row['voucher_item_id'] = $line?->id;
+            if (!$line || (array_key_exists('product_id', $input) && $input['product_id'] != $line->product_id)
+                || (array_key_exists('itemset_id', $input) && $input['itemset_id'] != $line->itemset_id)) {
+                $setId = $input['itemset_id'] ?? null;
+                $set = $setId ? DB::table('item_sets')->where('company_id', $voucher->company_id)->find($setId) : null;
+                $productId = $input['product_id'] ?? $set?->item_id;
+                $product = Item::where('company_id', $voucher->company_id)->find($productId);
+                if (!$product || ($setId && (!$set || (int) $set->item_id !== (int) $productId))) {
+                    throw ValidationException::withMessages(["items.$index.product_id" => 'Select a valid item for this company.']);
+                }
+                $row['product_id'] = $product->id;
+                $row['itemset_id'] = $setId;
+                $row['label_code'] = $set?->qr_code;
+                $row['huid'] = $set->HUID ?? null;
+                $row['item_name'] = $product->item_name;
+                $row['metal_type'] = $product->metal;
+            }
+            $changed = !$line;
+            foreach (array_merge(array_keys($rules), ['apply_metal', 'apply_labour']) as $field) {
+                if (array_key_exists($field, $input)) {
+                    $changed = $changed || $input[$field] != ($row[$field] ?? null);
+                    $row[$field] = $input[$field];
+                }
+            }
+            if ($changed) {
+                Validator::make($row, $rules)->validate();
+                if (round((float) ($row['other_weight'] ?? 0), 3) > round((float) $row['gross_weight'], 3)) {
+                    throw ValidationException::withMessages(["items.$index.other_weight" => 'Other weight cannot exceed gross weight.']);
+                }
+                $row = array_replace($row, $this->calculateReceiptLine($row));
+            }
+            if (array_key_exists('remarks', $input)) $row['remarks'] = $input['remarks'];
+            $rows[] = $row;
+        }
+        return $rows;
     }
 
     public function store(Request $request)
@@ -437,7 +558,7 @@ class CustomerAdvanceApiController extends Controller
                 return response()->json(['success' => false, 'message' => 'Amount and rate must be greater than zero.'], 422);
             }
             $fineWeight = $amount / $rate;
-            $balance = $this->getCustomerBalance($company->id, (int) $customer->id);
+            $balance = $this->writer->getCustomerBalance($company->id, (int) $customer->id);
             if ((float) ($balance['cash_balance'] ?? 0) + 0.000001 < $amount) {
                 return response()->json(['success' => false, 'message' => 'Amount exceeds available cash advance.'], 422);
             }
@@ -451,7 +572,7 @@ class CustomerAdvanceApiController extends Controller
                 return response()->json(['success' => false, 'message' => 'Fine weight and rate must be greater than zero.'], 422);
             }
             $amount = $fineWeight * $rate;
-            $balance = $this->getCustomerBalance($company->id, (int) $customer->id);
+            $balance = $this->writer->getCustomerBalance($company->id, (int) $customer->id);
             $availableMetal = (float) data_get($balance, 'metal_balance.' . $metalType, 0);
             if ($availableMetal + 0.000001 < $fineWeight) {
                 return response()->json(['success' => false, 'message' => 'Fine weight exceeds available metal balance.'], 422);
@@ -473,7 +594,7 @@ class CustomerAdvanceApiController extends Controller
             if ($fineWeight <= 0) {
                 return response()->json(['success' => false, 'message' => 'Fine weight must be greater than zero.'], 422);
             }
-            $balance = $this->getCustomerBalance($company->id, (int) $customer->id);
+            $balance = $this->writer->getCustomerBalance($company->id, (int) $customer->id);
             $availableMetal = (float) data_get($balance, 'metal_balance.' . $metalType, 0);
             if ($availableMetal + 0.000001 < $fineWeight) {
                 return response()->json(['success' => false, 'message' => 'Fine weight exceeds available metal balance.'], 422);
@@ -577,7 +698,7 @@ class CustomerAdvanceApiController extends Controller
                 'remarks' => (string) ($entry->remarks ?? ''),
             ],
             'voucher' => $this->voucherPayload($voucher),
-            'balance' => $this->getCustomerBalance($company->id, (int) $entry->customer_id),
+            'balance' => $this->writer->getCustomerBalance($company->id, (int) $entry->customer_id),
         ]);
     }
 
@@ -605,28 +726,13 @@ class CustomerAdvanceApiController extends Controller
         $items = [];
         foreach ($request->items as $index=>$input) {
             $product = $products->get($input['product_id']);
-            $gross = round((float)$input['gross_weight'],3);
-            $other = round((float)($input['other_weight'] ?? 0),3);
-            if ($other > $gross) return response()->json(['success'=>false,'message'=>'Other weight cannot exceed gross weight.','errors'=>["items.$index.other_weight"=>['Other weight cannot exceed gross weight.']]],422);
-            $net = round($gross-$other,3);
-            $purity = round((float)$input['purity'],3);
-            $waste = round((float)($input['waste_percent'] ?? 0),3);
-            $netPurity = round($purity+$waste,3);
-            $fine = round($net*$netPurity/100,3);
-            $metal = strtolower(trim((string)$product->metal));
-            $metal = str_contains($metal,'gold') ? 'gold' : (str_contains($metal,'silver') ? 'silver' : 'other');
-            $metalRate = round((float)($input['metal_rate'] ?? 0),2);
-            $labourRate = round((float)($input['labour_rate'] ?? 0),2);
-            $applyMetal = (bool)($input['apply_metal'] ?? true);
-            $applyLabour = (bool)($input['apply_labour'] ?? true);
-            $metalAmount = $applyMetal ? round($fine*$metalRate,2) : 0;
-            $labourAmount = $applyLabour ? round($net*$labourRate,2) : 0;
-            $otherAmount = round((float)($input['other_amount'] ?? 0),2);
-            $items[] = ['product_id'=>$product->id,'itemset_id'=>null,'item_name'=>$product->item_name,'metal_type'=>$metal,
-                'gross_weight'=>$gross,'other_weight'=>$other,'net_weight'=>$net,'purity'=>$purity,'waste_percent'=>$waste,
-                'net_purity'=>$netPurity,'fine_weight'=>$fine,'metal_rate'=>$metalRate,'labour_rate'=>$labourRate,
-                'apply_metal'=>$applyMetal,'apply_labour'=>$applyLabour,'metal_amount'=>$metalAmount,'labour_amount'=>$labourAmount,
-                'other_amount'=>$otherAmount,'total_amount'=>round($metalAmount+$labourAmount+$otherAmount,2),'remarks'=>$input['remarks'] ?? null];
+            if (round((float) ($input['other_weight'] ?? 0), 3) > round((float) $input['gross_weight'], 3)) {
+                return response()->json(['success' => false, 'message' => 'Other weight cannot exceed gross weight.', 'errors' => ["items.$index.other_weight" => ['Other weight cannot exceed gross weight.']]], 422);
+            }
+            $metal = strtolower(trim((string) $product->metal));
+            $attributes = $this->calculateReceiptLine($input);
+            $items[] = $attributes + ['product_id' => $product->id, 'itemset_id' => null, 'item_name' => $product->item_name,
+                'metal_type' => str_contains($metal, 'gold') ? 'gold' : (str_contains($metal, 'silver') ? 'silver' : 'other')];
         }
         $voucher = DB::transaction(function () use ($request,$company,$customer,$items) {
             $voucher = CustomerAdvanceVoucher::create(['company_id'=>$company->id,'customer_id'=>$customer->id,
@@ -648,7 +754,30 @@ class CustomerAdvanceApiController extends Controller
         });
         return response()->json(['success'=>true,'message'=>'Item details saved successfully.',
             'data'=>['id'=>$voucher->ledger_id,'customer_id'=>$customer->id,'entry_type'=>'item_receive','entry_date'=>$request->entry_date,'cash_in'=>0,'cash_out'=>0],
-            'voucher'=>$this->voucherPayload($voucher,true),'balance'=>$this->getCustomerBalance($company->id,$customer->id)]);
+            'voucher'=>$this->voucherPayload($voucher,true),'balance'=>$this->writer->getCustomerBalance($company->id,$customer->id)]);
+    }
+
+    private function calculateReceiptLine(array $input): array
+    {
+        $gross = round((float)$input['gross_weight'],3);
+        $other = round((float)($input['other_weight'] ?? 0),3);
+        $net = round($gross-$other,3);
+        $purity = round((float)$input['purity'],3);
+        $waste = round((float)($input['waste_percent'] ?? 0),3);
+        $netPurity = round($purity+$waste,3);
+        $fine = round($net*$netPurity/100,3);
+        $metalRate = round((float)($input['metal_rate'] ?? 0),2);
+        $labourRate = round((float)($input['labour_rate'] ?? 0),2);
+        $applyMetal = (bool)($input['apply_metal'] ?? true);
+        $applyLabour = (bool)($input['apply_labour'] ?? true);
+        $metalAmount = $applyMetal ? round($fine*$metalRate,2) : 0;
+        $labourAmount = $applyLabour ? round($net*$labourRate,2) : 0;
+        $otherAmount = round((float)($input['other_amount'] ?? 0),2);
+        return [
+            'gross_weight'=>$gross,'other_weight'=>$other,'net_weight'=>$net,'purity'=>$purity,'waste_percent'=>$waste,
+            'net_purity'=>$netPurity,'fine_weight'=>$fine,'metal_rate'=>$metalRate,'labour_rate'=>$labourRate,
+            'apply_metal'=>$applyMetal,'apply_labour'=>$applyLabour,'metal_amount'=>$metalAmount,'labour_amount'=>$labourAmount,
+            'other_amount'=>$otherAmount,'total_amount'=>round($metalAmount+$labourAmount+$otherAmount,2),'remarks'=>$input['remarks'] ?? null];
     }
 
     public function pdfUrl(Request $request)
@@ -673,14 +802,24 @@ class CustomerAdvanceApiController extends Controller
             return response()->json(['success' => false, 'message' => 'Party not found.'], 404);
         }
 
-        $url = route('company.sales.advance.pdf', ['slug' => $company->slug]) . '?customer_key=' . urlencode(\Illuminate\Support\Facades\Crypt::encryptString((string) $customerId));
+        $tillDate = AdvanceLedgerHistoryPdf::tillDate($request)->toDateString();
+        $apiQuery = [
+            'customer_id' => $customerId,
+            'company_id' => $company->id,
+            'till_date' => $tillDate,
+            'mode' => strtolower((string) $request->query('mode')) === 'download' ? 'download' : 'inline',
+        ];
+        $this->reconcileSaleSilverAdjustments($company->id, $customerId);
+        $url = \Illuminate\Support\Facades\URL::temporarySignedRoute(
+            'api.advance-ledger.history-preview', now()->addHour(), $apiQuery
+        );
 
         return response()->json([
             'success' => true,
             'message' => 'PDF URL generated successfully.',
             'data' => [
                 'url' => $url,
-                'api_pdf_url' => url('/api/sales/advance-ledger/pdf') . '?customer_id=' . $customerId . '&mode=inline',
+                'api_pdf_url' => url('/api/sales/advance-ledger/pdf') . '?' . http_build_query($apiQuery),
             ],
         ]);
     }
@@ -703,32 +842,30 @@ class CustomerAdvanceApiController extends Controller
             return response()->json(['success' => false, 'message' => 'Party not found.'], 404);
         }
 
+        $tillDate = AdvanceLedgerHistoryPdf::tillDate($request);
         $this->reconcileSaleSilverAdjustments($company->id, $customerId);
 
-        $rows = CustomerAdvanceLedger::query()
-            ->with('customer')
-            ->where('company_id', $company->id)
-            ->where('customer_id', $customerId)
-            ->orderByDesc('entry_date')
-            ->orderByDesc('created_at')
-            ->orderByDesc('id')
-            ->get();
-
-        $balance = $this->getCustomerBalance($company->id, $customerId);
-
-        $pdf = Pdf::loadView('company.sales.pdf.advance_ledger_history', [
-            'company' => $company,
-            'customer' => $customer,
-            'rows' => $rows,
-            'balance' => $balance,
-        ])->setPaper('a4', 'landscape');
-
-        $fileName = 'advance-ledger-history-' . $customer->id . '.pdf';
         $mode = strtolower((string) $request->query('mode', 'inline'));
-        if ($mode === 'download') {
-            return $pdf->download($fileName);
-        }
-        return $pdf->stream($fileName);
+        return $this->historyPdfResponse($company, $customer, $tillDate, $mode);
+    }
+
+    public function historyPreview(Request $request)
+    {
+        $company = Company::findOrFail($request->query('company_id'));
+        abort_unless(\App\Services\CompanyBranches::isActive($company), 403);
+        $customer = Customer::where('company_id', $company->id)->where('is_active', 1)
+            ->findOrFail($request->query('customer_id'));
+        $tillDate = \Carbon\Carbon::parse($request->query('till_date'));
+        return $this->historyPdfResponse($company, $customer, $tillDate, $request->query('mode', 'inline'));
+    }
+
+    private function historyPdfResponse(Company $company, Customer $customer, \Carbon\Carbon $tillDate, string $mode)
+    {
+        $pdf = app(AdvanceLedgerHistoryPdf::class)->render($company, $customer, $tillDate);
+        $fileName = 'advance-ledger-history-' . $customer->id . '.pdf';
+        $response = $mode === 'download' ? $pdf->download($fileName) : $pdf->stream($fileName);
+        $response->headers->set('Cache-Control', 'private, no-store');
+        return $response;
     }
 
     public function voucherPdfUrl(Request $request, int $id)
@@ -792,44 +929,6 @@ class CustomerAdvanceApiController extends Controller
         return Company::find(\App\Services\CompanyBranches::apiManagementCompanyId($request));
     }
 
-    private function getCustomerBalance(int $companyId, ?int $customerId): array
-    {
-        if (!$customerId) {
-            return [
-                'cash_balance' => 0.0,
-                'metal_balance' => ['gold' => 0.0, 'silver' => 0.0, 'other' => 0.0],
-            ];
-        }
-
-        $cash = DB::table('customer_advance_ledgers')
-            ->where('company_id', $companyId)
-            ->where('customer_id', $customerId)
-            ->selectRaw('COALESCE(SUM(cash_in),0) - COALESCE(SUM(cash_out),0) as cash_balance')
-            ->value('cash_balance');
-
-        $pendingSales = Sale::where('company_id', $companyId)
-            ->where('customer_id', $customerId)
-            ->get(['net_total', 'received_amount', 'paid_amount'])
-            ->sum(fn (Sale $sale) => max(0, (float) ($sale->net_total ?? 0) - $sale->appliedReceivedAmount()));
-
-        $metalRows = DB::table('customer_advance_ledgers')
-            ->where('company_id', $companyId)
-            ->where('customer_id', $customerId)
-            ->whereNotNull('metal_type')
-            ->selectRaw('metal_type, COALESCE(SUM(metal_in),0) - COALESCE(SUM(metal_out),0) as bal')
-            ->groupBy('metal_type')
-            ->pluck('bal', 'metal_type');
-
-        return [
-            'cash_balance' => round((float) $cash - (float) $pendingSales, 2),
-            'metal_balance' => [
-                'gold' => (float) ($metalRows['gold'] ?? 0),
-                'silver' => (float) ($metalRows['silver'] ?? 0),
-                'other' => (float) ($metalRows['other'] ?? 0),
-            ],
-        ];
-    }
-
     private function openingBalanceEntries(array $companyIds, int $customerId = 0): array
     {
         return CustomerAdvanceLedger::with('customer')
@@ -877,7 +976,7 @@ class CustomerAdvanceApiController extends Controller
             ->where('is_active', 1)
             ->whereHas('categoryPerson', function ($query) use ($companyId) {
                 $query->where('company_id', $companyId)
-                    ->whereIn(DB::raw('LOWER(TRIM(category_name))'), ['customer', 'party']);
+                    ->whereIn(DB::raw('LOWER(TRIM(category_name))'), ['customer', 'party', 'bullion', 'supplier']);
             });
     }
 
@@ -887,6 +986,7 @@ class CustomerAdvanceApiController extends Controller
             'id' => (int) $voucher->id,
             'voucher_no' => (string) $voucher->voucher_no,
             'voucher_date' => optional($voucher->voucher_date)->format('Y-m-d'),
+            'edit_url' => route('api.advance-vouchers.update', [Crypt::encryptString((string) $voucher->id), 'company_id' => $voucher->company_id]),
             'voucher_date_fmt' => optional($voucher->voucher_date)->format('d-m-Y'),
             'customer_id' => (int) $voucher->customer_id,
             'party_name' => (string) (optional($voucher->customer)->name ?? ''),

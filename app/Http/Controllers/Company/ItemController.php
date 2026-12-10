@@ -103,6 +103,8 @@ class ItemController extends Controller
                 Rule::unique('items', 'item_name')->where(fn($q) => $q->where('company_id', $company->id)),
             ],
             'item_code' => 'required|string|max:255',
+            'opening_balance_weight' => 'nullable|numeric|min:0|max:999999999999.999',
+            'opening_balance_side' => 'nullable|in:dr,cr',
             'try_on_category' => 'nullable|in:none,earrings,necklace,ring,bracelet',
             'metal' => 'nullable|string|max:100',
             'metal_formula' => 'nullable|string|max:100',
@@ -124,6 +126,8 @@ class ItemController extends Controller
             'company_id' => $company->id,
             'item_name' => $validated['item_name'],
             'item_code' => $validated['item_code'],
+            'opening_balance_weight' => $validated['opening_balance_weight'] ?? 0,
+            'opening_balance_side' => $validated['opening_balance_side'] ?? 'cr',
             ...(\Illuminate\Support\Facades\Schema::hasColumn('items', 'try_on_category')
                 ? ['try_on_category' => $validated['try_on_category'] ?? ($item->try_on_category ?? 'none')] : []),
             'metal' => $validated['metal'] ?? null,
@@ -208,6 +212,8 @@ class ItemController extends Controller
                     ->ignore($item->id),
             ],
             'item_code' => 'required|string|max:255',
+            'opening_balance_weight' => 'nullable|numeric|min:0|max:999999999999.999',
+            'opening_balance_side' => 'nullable|in:dr,cr',
             'try_on_category' => 'nullable|in:none,earrings,necklace,ring,bracelet',
             'metal' => 'nullable|string|max:100',
             'metal_formula' => 'nullable|string|max:100',
@@ -228,6 +234,8 @@ class ItemController extends Controller
         $item->update([
             'item_name' => $validated['item_name'],
             'item_code' => $validated['item_code'],
+            'opening_balance_weight' => $validated['opening_balance_weight'] ?? 0,
+            'opening_balance_side' => $validated['opening_balance_side'] ?? 'cr',
             ...(\Illuminate\Support\Facades\Schema::hasColumn('items', 'try_on_category')
                 ? ['try_on_category' => $validated['try_on_category'] ?? ($item->try_on_category ?? 'none')] : []),
             'metal' => $validated['metal'] ?? null,
@@ -263,6 +271,13 @@ class ItemController extends Controller
         $item = Item::where('id', $itemId)
             ->where('company_id', $company->id)
             ->firstOrFail();
+
+        if ((bool) $item->is_system) {
+            return response()->json([
+                'status' => false,
+                'message' => 'The default Bhuko item is a system item and cannot be deleted.',
+            ], 422);
+        }
 
         if ($item->isInUse()) {
             return response()->json([

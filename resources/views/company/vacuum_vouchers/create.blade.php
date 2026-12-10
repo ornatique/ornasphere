@@ -186,6 +186,8 @@
     .vacuum-voucher-grid .select2-container--bootstrap4 .select2-selection--single {
         display: flex;
         align-items: center;
+        position: relative;
+        box-sizing: border-box;
         min-height: 34px;
         height: 34px !important;
         padding: 0;
@@ -193,9 +195,34 @@
     }
 
     .vacuum-voucher-grid .select2-container--bootstrap4 .select2-selection--single .select2-selection__rendered {
-        width: 100%;
-        line-height: 1.25;
-        padding-block: 0;
+        display: block !important;
+        flex: 1 1 auto;
+        width: auto;
+        min-width: 0;
+        min-height: 0 !important;
+        height: auto !important;
+        margin: 0 !important;
+        padding: 0 48px 0 12px !important;
+        line-height: 20px !important;
+        align-self: center;
+    }
+
+    .vacuum-voucher-grid .select2-container--bootstrap4 .select2-selection--single .select2-selection__clear {
+        position: absolute;
+        top: 50%;
+        right: 27px;
+        z-index: 1;
+        margin: 0;
+        padding: 0;
+        line-height: 1;
+        transform: translateY(-50%);
+    }
+
+    .vacuum-voucher-grid .select2-container--bootstrap4 .select2-selection--single .select2-selection__arrow {
+        top: 50% !important;
+        right: 6px !important;
+        height: 18px !important;
+        transform: translateY(-50%);
     }
 
     .vacuum-voucher-grid .btn-sm {

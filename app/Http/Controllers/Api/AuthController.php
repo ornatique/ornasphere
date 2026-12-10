@@ -615,8 +615,10 @@ class AuthController extends Controller
             'report-purchase-receiver-summary',
             'report-stock-position',
             'report-approval-outstanding',
+            'report-approval-return-register',
             'report-approval-summary',
             'report-outstanding-amount',
+            'report-party-cr-dr',
             'report-barcode-history',
             'report-worker-loss',
             'report-visiting-cards',
@@ -631,7 +633,7 @@ class AuthController extends Controller
 
     private function actionsForModule(string $module): array
     {
-        return in_array($module, ['dashboard', 'notification', 'vacuum-live-dashboard'], true)
+        return in_array($module, ['dashboard', 'notification', 'vacuum-live-dashboard', 'report-party-cr-dr', 'report-approval-summary', 'report-approval-return-register'], true)
             ? ['view']
             : ['view', 'create', 'edit', 'delete', 'manage'];
     }

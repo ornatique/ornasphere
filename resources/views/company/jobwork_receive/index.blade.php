@@ -14,9 +14,6 @@
             <h4 class="card-title">Jobwork Receive Voucher List</h4>
             <div class="d-flex flex-wrap gap-2">
                 
-                <a href="{{ route('company.jobwork-receive.direct.create', $company->slug) }}" class="btn btn-success">
-                    + Direct Receive
-                </a>
                 <a href="{{ route('company.jobwork-receive.create', $company->slug) }}" class="btn btn-primary">
                     + Receive Jobwork
                 </a>

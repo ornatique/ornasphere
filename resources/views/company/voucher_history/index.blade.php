@@ -113,6 +113,8 @@
     .history-title h5 { margin: 0 0 10px; color: #fff; font-size: 16px; }
     .status-pill { display: inline-flex; padding: 5px 10px; border-radius: 6px; background: rgba(0, 200, 110, 0.15); color: #00d084; border: 1px solid rgba(0, 200, 110, 0.35); font-weight: 700; font-size: 12px; }
     .history-table-wrap { overflow-x: auto; }
+    .history-section > .bhuko-history-wrap,
+    .history-section > .casting-stock-history-wrap { grid-column: 3; min-width: 0; }
     .history-table { margin-bottom: 0; min-width: 620px; }
     .history-table th, .history-table td { padding: 0.45rem 0.7rem; vertical-align: middle; white-space: nowrap; }
     .history-table thead th { background: #25263a; color: #fff; }
@@ -124,6 +126,8 @@
     }
     @media (max-width: 768px) {
         .voucher-history-filter, .voucher-summary-grid, .history-section { grid-template-columns: 1fr; }
+        .history-section > .bhuko-history-wrap,
+        .history-section > .casting-stock-history-wrap { grid-column: 1; }
         .history-step { display: none; }
         .history-title { border-right: 0; border-bottom: 1px solid rgba(255,255,255,0.08); }
     }

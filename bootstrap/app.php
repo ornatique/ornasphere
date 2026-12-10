@@ -52,6 +52,23 @@ return Application::configure(basePath: dirname(__DIR__))
             return $request->expectsJson() || $request->is('api/*');
         };
 
+        // A modified encrypted record identifier is an invalid link, not a server failure.
+        $exceptions->render(function (\Illuminate\Contracts\Encryption\DecryptException $e, Request $request) use ($isApi) {
+            if ($isApi($request)) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'This link is invalid or has been modified.',
+                    'code' => 'INVALID_LINK',
+                ], 403);
+            }
+
+            return response()->view('errors.layout', [
+                'code' => '403',
+                'title' => 'Invalid Link',
+                'message' => 'This link is invalid or has been modified. Please open the record again from its voucher list.',
+            ], 403);
+        });
+
         $exceptions->render(function (ValidationException $e, Request $request) use ($isApi) {
             if (!$isApi($request)) {
                 $firstError = collect($e->errors())->flatten()->first() ?: 'Validation failed.';

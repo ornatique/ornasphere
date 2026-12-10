@@ -173,7 +173,7 @@
     @php
         $cashPayable = (float)($cashPayableTotal ?? ($sale->net_total ?? 0));
         $cashAdvanceApplied = (float) ($saleAdvanceUsage['cash_used'] ?? 0);
-        if (!empty($sale->id) && \App\Models\CustomerAdvanceLedger::where('company_id',$sale->company_id)->where('reference_type','sale')->where('reference_id',$sale->id)->where('entry_type','sale_adjust_cash')->exists()) {
+        if ($cashAdvanceApplied > 0) {
             $cashPayable = (float) $sale->net_total + $cashAdvanceApplied;
         }
         $effectiveReceived = $sale->appliedReceivedAmount();
@@ -311,7 +311,13 @@
         if (abs($otherRaw) > 0.000001) {
             $metalSummaryBoxes[] = ['label' => 'Adv Other(Fine)', 'value' => number_format($otherAbs, 3), 'status' => $otherType];
         }
-        $previousPendingSales = ($sale->show_previous_bills ?? false)
+        $previousPendingMode = (string) ($previousPendingMode ?? (($sale->show_previous_bills ?? false) ? 'details' : 'current'));
+        if (!in_array($previousPendingMode, ['current', 'summary', 'details'], true)) {
+            $previousPendingMode = ($sale->show_previous_bills ?? false) ? 'details' : 'current';
+        }
+        $includePreviousPendingBills = $previousPendingMode !== 'current';
+        $showPreviousPendingDetails = $previousPendingMode === 'details';
+        $previousPendingSales = $includePreviousPendingBills
             ? collect($previousPendingSales ?? []) : collect();
         $previousQtyTotal = $previousPendingSales->sum('qty');
         $previousAmountTotal = $previousPendingSales->sum('total_amount');
@@ -405,7 +411,7 @@
             @endif
         </table>
 
-    @if($previousPendingSales->isNotEmpty())
+    @if($showPreviousPendingDetails && $previousPendingSales->isNotEmpty())
         <table class="voucher-grid" style="margin-top:8px;">
             <thead>
                 <tr>
@@ -463,6 +469,9 @@
             </tfoot>
         </table>
 
+    @endif
+
+    @if($includePreviousPendingBills && $previousPendingSales->isNotEmpty())
         <div class="grand-total" style="margin-top:8px;">
             <table class="grand-total-grid">
                 <tr>

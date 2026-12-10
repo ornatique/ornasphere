@@ -184,6 +184,7 @@ class StockGalleryApiController extends Controller
             'id' => (int) $itemSet->id,
             'company_id' => (int) $itemSet->company_id,
             'company_name' => $itemSet->pricingCompany?->name ?? Company::find($itemSet->company_id)?->name,
+            'date' => $itemSet->created_at?->toDateString(),
             'can_manage' => \App\Services\BranchReadOnly::canWrite(request()->user(), $itemSet->company_id),
             'item_name' => optional($itemSet->item)->item_name ?? '-',
             'label_code' => $itemSet->qr_code ?: $itemSet->barcode ?: '-',

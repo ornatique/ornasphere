@@ -1,16 +1,17 @@
 @extends('company_layout.admin')
 
 @section('content')
+@php($editing = isset($voucher))
 <div class="content-wrapper">
     <div class="card">
         <div class="card-header d-flex justify-content-between align-items-center">
-            <h4 class="card-title mb-0">Add Receive / Return / Purchase</h4>
+            <h4 class="card-title mb-0">{{ $editing ? 'Edit Receive / Return / Purchase · '.$voucher->voucher_no : 'Add Receive / Return / Purchase' }}</h4>
             <a href="{{ route('company.sales.advance.index', $company->slug) }}" class="btn btn-primary">Back</a>
         </div>
         <div class="card-body">
             @if(\Illuminate\Support\Facades\Route::has('company.orders.show') && isset($linkedOrder))<div class="alert alert-info">Linked order: <a href="{{ route('company.orders.show', [$company->slug, $linkedOrder->id]) }}">{{ $linkedOrder->number }}</a>. The voucher customer must match this order.</div>@endif
             <form class="row g-3 mb-3 align-items-end" id="customerLoadForm">
-                <div class="col-md-5">
+                <div class="col-md-4">
                     <label>Party (Active Customer)</label>
                     <select name="customer_id" id="customer_id" class="form-select searchable-party-select">
                         <option value="">Select Party</option>
@@ -23,6 +24,10 @@
                 </div>
                 <div class="col-md-2">
                     <button type="button" class="btn btn-primary w-100" id="btnLoadCustomer">Load</button>
+                </div>
+                <div class="col-md-2">
+                    <label for="advance_till_date">Till Date</label>
+                    <input type="date" class="form-control" id="advance_till_date" value="{{ now()->format('Y-m-d') }}">
                 </div>
                 <div class="col-md-3">
                     <a href="#" class="btn btn-danger w-100" id="btnAdvanceHistoryPdf" target="_blank">Export PDF History</a>
@@ -56,19 +61,28 @@
                 </div>
             </div>
 
+            @if($errors->any())
+                <div class="alert alert-danger" role="alert">{{ $errors->first() }}</div>
+            @endif
+            @unless($editing)
             <div class="d-flex flex-wrap gap-2 mb-4" role="tablist" aria-label="Transaction type">
                 <button type="button" class="btn btn-outline-primary" id="return-items-tab" role="tab" aria-controls="sold-return-panel" aria-selected="false" tabindex="-1">Return Sold Items</button>
                 <button type="button" class="btn btn-primary" id="receive-purchase-tab" role="tab" aria-controls="receive-purchase-panel" aria-selected="true">Receive / Purchase</button>
             </div>
             @include('company.sales.partials.sold_returns')
+            @endunless
             <section id="receive-purchase-panel" role="tabpanel" aria-labelledby="receive-purchase-tab">
-            <form method="POST" action="{{ route('company.sales.advance.store', $company->slug) }}" class="row g-3 mb-4" id="advanceForm">
+            <form method="POST" action="{{ $editing ? route('company.sales.advance.update', [$company->slug, $encryptedId]) : route('company.sales.advance.store', $company->slug) }}" class="row g-3 mb-4" id="advanceForm">
                 @csrf
-                @include('company.sales.partials.advance_order_select')
-                <input type="hidden" name="advance_items_payload" id="advance_items_payload" value="[]">
+                @if($editing)
+                    @method('PUT')
+                @else
+                    @include('company.sales.partials.advance_order_select')
+                @endif
+                <input type="hidden" name="advance_items_payload" id="advance_items_payload" value="{{ $editing ? '' : '[]' }}">
                 <div class="col-md-2">
                     <label>Date</label>
-                    <input type="date" name="entry_date" class="form-control" value="{{ now()->format('Y-m-d') }}" required>
+                    <input type="date" name="entry_date" class="form-control" value="{{ old('entry_date', $voucher?->voucher_date?->format('Y-m-d') ?? now()->format('Y-m-d')) }}" required>
                 </div>
                 <div class="col-md-3">
                     <label>Party</label>
@@ -82,9 +96,15 @@
                 <div class="col-md-2">
                     <label>Entry Type</label>
                     <select name="entry_type" id="entry_type" class="form-select">
+                        @if($editing)
+                        @foreach(($voucher->entry_type === 'item_receive' ? ['item_receive'] : ['receive_amount','receive_metal','return_amount','purchase_adjust_amount','purchase_adjust_metal','convert_to_metal','convert_to_rupees']) as $type)
+                            <option value="{{ $type }}" @selected(old('entry_type', $voucher->entry_type) === $type)>{{ ucwords(str_replace('_', ' ', $type)) }}</option>
+                        @endforeach
+                        @else
                         <option value="receive_amount">Receive Amount</option>
                         <option value="receive_metal">Receive Fine Metal</option>
                         <option value="sales_return">Sales Return — Sold Items</option>
+                        @endif
                     </select>
                 </div>
                 <div class="col-md-2">
@@ -99,8 +119,8 @@
                     </select>
                 </div>
                 <div class="col-md-2">
-                    <label>Amount</label>
-                    <input type="number" step="any" min="0" name="amount" id="amount" class="form-control" placeholder="0.00" required>
+                    <label id="advanceAmountLabel">Amount</label>
+                    <input type="number" step="any" min="0" name="amount" id="amount" value="{{ old('amount', $voucher?->entry_type === 'convert_to_rupees' ? $voucher->metal_out : $voucher?->amount) }}" class="form-control" placeholder="0.00" required>
                 </div>
                 <div class="col-md-2 d-none" id="entry_metal_type_wrap">
                     <label>Metal Type</label>
@@ -112,19 +132,27 @@
                 </div>
                 <div class="col-md-2 d-none" id="entry_fine_weight_wrap">
                     <label>Fine Weight</label>
-                    <input type="number" step="0.001" min="0" name="fine_weight" id="entry_fine_weight" class="form-control" placeholder="0.000">
+                    <input type="number" step="0.001" min="0" name="fine_weight" id="entry_fine_weight" value="{{ old('fine_weight', $voucher?->entry_type === 'receive_metal' ? $voucher->metal_in : $voucher?->metal_out) }}" class="form-control" placeholder="0.000">
                 </div>
+                @if($editing)
+                <div class="col-md-2 d-none" id="edit_rate_wrap">
+                    <label for="edit_rate">Metal rate</label>
+                    <input type="number" name="rate" id="edit_rate" step="any" min="0.01" class="form-control" value="{{ old('rate', $voucher->rate) }}">
+                </div>
+                @endif
                 <div class="col-md-6">
                     <label>Remarks</label>
-                    <input type="text" name="remarks" class="form-control" maxlength="255" placeholder="Remarks">
+                    <input type="text" name="remarks" value="{{ old('remarks', $voucher?->remarks) }}" class="form-control" maxlength="255" placeholder="Remarks">
                 </div>
                 <div class="col-md-2 d-flex align-items-end">
-                    <button class="btn btn-success w-100">Save Entry</button>
+                    <button class="btn btn-success w-100">{{ $editing ? 'Update Voucher' : 'Save Entry' }}</button>
                 </div>
                 <div class="col-md-3 d-flex align-items-end">
+                    @unless($editing)
                     <button type="button" class="btn btn-warning w-100" id="btnOpenConvertModal">
                         Balance Conversion
                     </button>
+                    @endunless
                 </div>
             </form>
 
@@ -219,6 +247,7 @@
                 </table>
             </div>
 
+            @unless($editing)
             <form method="POST" action="{{ route('company.sales.advance.items.store', $company->slug) }}" id="advanceItemsForm" class="d-none">
                 @csrf
                 @include('company.sales.partials.advance_order_select')
@@ -233,11 +262,15 @@
                     Save Items
                 </button>
             </div>
+            @else
+            <div class="text-end mt-3"><button type="submit" form="advanceForm" class="btn btn-success">Update Voucher</button></div>
+            @endunless
             </section>
         </div>
     </div>
 </div>
 
+@unless($editing)
 <div class="modal fade" id="convertModal" tabindex="-1" aria-hidden="true">
     <div class="modal-dialog modal-xl">
         <div class="modal-content">
@@ -298,6 +331,7 @@
         </div>
     </div>
 </div>
+@endunless
 @endsection
 
 @push('styles')
@@ -550,6 +584,7 @@
 @push('scripts')
 <script>
 $(function () {
+    const editing = @json(isset($voucher));
     let availableMetal = { gold: 0, silver: 0, other: 0 };
     let advanceLedgerDt = null;
     let advanceLedgerRequestId = 0;
@@ -567,20 +602,23 @@ $(function () {
         return fixed.toFixed(decimals);
     };
 
-    const esc = (value) => $('<div>').text(value ?? '').html();
+    const esc = (value) => $('<div>').text(value ?? '').html().replace(/"/g, '&quot;');
 
     function updateEntryTypeFields() {
-        const isMetalReceive = String($('#entry_type').val() || '') === 'receive_metal';
-        $('#entry_payment_mode').prop('disabled', isMetalReceive).prop('required', !isMetalReceive);
-        $('#amount').prop('required', !isMetalReceive).closest('.col-md-2').toggleClass('d-none', isMetalReceive);
-        $('#entry_metal_type_wrap, #entry_fine_weight_wrap').toggleClass('d-none', !isMetalReceive);
-        $('#entry_metal_type, #entry_fine_weight').prop('required', isMetalReceive);
-        if (isMetalReceive) {
-            $('#entry_payment_mode').val('');
-            $('#amount').val('');
-        } else {
-            $('#entry_fine_weight').val('');
-        }
+        const type = $('#entry_type').val();
+        const byWeight = ['receive_metal', 'purchase_adjust_metal'].includes(type);
+        const conversion = ['convert_to_metal', 'convert_to_rupees'].includes(type);
+        const needsCash = !byWeight && type !== 'item_receive';
+        const payment = needsCash && !conversion;
+        $('#entry_payment_mode').prop('disabled', !payment).prop('required', payment && !editing).closest('.col-md-2').toggleClass('d-none', !payment);
+        $('#amount').prop('disabled', !needsCash).prop('required', needsCash).closest('.col-md-2').toggleClass('d-none', !needsCash);
+        $('#advanceAmountLabel').text(type === 'convert_to_rupees' ? 'Fine weight to convert' : 'Amount');
+        $('#entry_metal_type_wrap').toggleClass('d-none', !(byWeight || conversion));
+        $('#entry_metal_type').prop('disabled', !(byWeight || conversion));
+        $('#entry_fine_weight_wrap').toggleClass('d-none', !byWeight);
+        $('#entry_fine_weight').prop('disabled', !byWeight).prop('required', byWeight);
+        $('#edit_rate_wrap').toggleClass('d-none', !conversion);
+        $('#edit_rate').prop('disabled', !conversion).prop('required', conversion);
     }
 
     function initPartySelects() {
@@ -641,6 +679,7 @@ $(function () {
 
         return {
             row_key: row.row_key || ((row.is_item_only || row.source === 'item') ? 'item_' + row.item_id : 'set_' + (row.itemset_id || row.id)),
+            voucher_item_id: row.voucher_item_id || null,
             itemset_id: toNum(row.itemset_id ?? row.id),
             item_id: toNum(row.item_id ?? 0),
             name: row.name ?? row.item_name ?? '',
@@ -655,10 +694,10 @@ $(function () {
             net_purity: netPurity,
             fine_weight: fineWeight,
             metal_rate: metalRate,
-            apply_metal: true,
+            apply_metal: row.apply_metal ?? true,
             metal_amount: metalAmount,
             labour_rate: labourRate,
-            apply_labour: true,
+            apply_labour: row.apply_labour ?? true,
             labour_amount: labourAmount,
             other_amount: otherAmount,
             total_amount: toNum(row.total_amount ?? (metalAmount + labourAmount + otherAmount)),
@@ -844,10 +883,10 @@ $(function () {
                 <td><input type="number" step="0.001" class="form-control" id="advance_net_purity_${rowKey}" readonly value="${nfix(normalized.net_purity, 3)}"></td>
                 <td><input type="number" step="0.001" class="form-control" id="advance_fine_${rowKey}" readonly value="${nfix(normalized.fine_weight, 3)}"></td>
                 <td><input type="number" step="0.01" class="form-control advance-metal-rate" data-id="${rowKey}" value="${nfix(normalized.metal_rate, 2)}"></td>
-                <td class="text-center"><input type="checkbox" class="form-check-input advance-apply-metal" data-id="${rowKey}" checked></td>
+                <td class="text-center"><input type="checkbox" class="form-check-input advance-apply-metal" data-id="${rowKey}" ${normalized.apply_metal ? 'checked' : ''}></td>
                 <td><input type="number" step="0.01" class="form-control" id="advance_metal_amt_${rowKey}" readonly value="${nfix(normalized.metal_amount, 2)}"></td>
                 <td><input type="number" step="0.01" class="form-control advance-labour-rate" data-id="${rowKey}" value="${nfix(normalized.labour_rate, 2)}"></td>
-                <td class="text-center"><input type="checkbox" class="form-check-input advance-apply-labour" data-id="${rowKey}" checked></td>
+                <td class="text-center"><input type="checkbox" class="form-check-input advance-apply-labour" data-id="${rowKey}" ${normalized.apply_labour ? 'checked' : ''}></td>
                 <td><input type="number" step="0.01" class="form-control" id="advance_labour_amt_${rowKey}" readonly value="${nfix(normalized.labour_amount, 2)}"></td>
                 <td><input type="number" step="0.01" class="form-control advance-other-amount" data-id="${rowKey}" value="${nfix(normalized.other_amount, 2)}"></td>
                 <td><input type="number" step="0.01" class="form-control" id="advance_total_amt_${rowKey}" readonly value="${nfix(normalized.total_amount, 2)}"></td>
@@ -861,7 +900,8 @@ $(function () {
         } else {
             $('#advanceSaleBody').append(tr);
         }
-        recalcAdvanceRow(rowKey);
+        if (normalized.voucher_item_id) updateAdvanceGridTotals();
+        else recalcAdvanceRow(rowKey);
     }
 
     $(document).on('input change', '.advance-gross, .advance-other-weight, .advance-purity, .advance-waste-percent, .advance-metal-rate, .advance-labour-rate, .advance-other-amount, .advance-apply-metal, .advance-apply-labour', function() {
@@ -889,7 +929,6 @@ $(function () {
     });
 
     function syncAdvanceItemsPayload(targetSelector) {
-        Object.keys(selectedAdvanceItems).forEach(recalcAdvanceRow);
         const rows = Object.values(selectedAdvanceItems);
         $(targetSelector).val(JSON.stringify(rows));
         return rows.length;
@@ -932,8 +971,13 @@ $(function () {
             $('#btnAdvanceHistoryPdf').attr('href', '#');
             return;
         }
-        $('#btnAdvanceHistoryPdf').attr('href', base + '?customer_key=' + encodeURIComponent(customerKey));
+        const tillDate = $('#advance_till_date').val() || '';
+        $('#btnAdvanceHistoryPdf').attr('href', base + '?customer_key=' + encodeURIComponent(customerKey) + '&till_date=' + encodeURIComponent(tillDate));
     }
+
+    $('#advance_till_date').on('change', function() {
+        updateHistoryPdfLink(currentCustomerPdfKey);
+    });
 
     function toggleMetalCards(goldRaw, silverRaw, otherRaw) {
         const hasGold = Math.abs(parseFloat(goldRaw || 0)) > 0.000001;
@@ -1042,6 +1086,13 @@ $(function () {
         updateHistoryPdfLink('');
         loadCustomerLedger(customerId);
     });
+
+    if (editing) {
+        $('#entry_customer_id').on('change', function () {
+            $('#customer_id').val($(this).val()).trigger('change');
+            loadCustomerLedger($(this).val());
+        });
+    }
 
     $('#customer_id').on('change', function () {
         const cid = $(this).val();
@@ -1153,6 +1204,20 @@ $(function () {
     );
 
     const initialCustomerId = '{{ (int)$selectedCustomerId }}';
+    @if($editing)
+    $('#entry_payment_mode').val(@js(old('payment_mode', $voucher->payment_mode)));
+    $('#entry_metal_type').val(@js(old('metal_type', $voucher->metal_type ?? 'silver')));
+    const savedItems = @js($voucher->items);
+    const submittedItems = @js(old('advance_items_payload'));
+    if (submittedItems !== null) {
+        let rows = [];
+        try { rows = JSON.parse(submittedItems); } catch (_) {}
+        if (Array.isArray(rows)) rows.forEach((row, index) => appendAdvanceSaleRow({...row, row_key: 'retry_' + index}));
+    } else {
+        savedItems.forEach(row => appendAdvanceSaleRow({...row, row_key: 'saved_' + row.id,
+            voucher_item_id: row.id, item_id: row.product_id, code: row.label_code, is_item_only: !row.itemset_id}));
+    }
+    @endif
     initPartySelects();
     if (initialCustomerId && initialCustomerId !== '0') {
         $('#customer_id').val(initialCustomerId).trigger('change.select2');

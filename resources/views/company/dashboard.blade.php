@@ -46,7 +46,7 @@
                 <div class="col-lg-3 col-sm-6 mb-3">
                     <div class="border rounded p-3 h-100">
                         <div class="text-muted mb-2">{{ $details[0] }}</div>
-                        <div style="font-size:26px;font-weight:700;font-variant-numeric:tabular-nums">{{ number_format((float)($openingCompany->$field ?? 0), $details[1]) }}</div>
+                        <div style="font-size:26px;font-weight:700;font-variant-numeric:tabular-nums">{{ number_format(abs((float)($openingCompany->$field ?? 0)), $details[1]) }} <small>{{ ($openingCompany->$field ?? 0) < 0 ? 'Cr' : 'Dr' }}</small></div>
                     </div>
                 </div>
                 @endforeach

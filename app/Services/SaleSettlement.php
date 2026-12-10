@@ -96,8 +96,9 @@ class SaleSettlement
             foreach ($result['metal_out'] as $metal=>$weight) {
                 if ($weight > 0) CustomerAdvanceLedger::create(array_merge($common,['entry_type'=>'purchase_adjust_metal','metal_type'=>$metal,'metal_out'=>$weight,'remarks'=>'Sale metal settlement (credit adjusted: '.number_format($result['metal_adjusted'][$metal], 3, '.', '').' g)']));
             }
-            // Keep a zero entry as the settlement snapshot marker for unchanged PDFs.
-            CustomerAdvanceLedger::create(array_merge($common,['entry_type'=>'sale_adjust_cash','cash_out'=>$result['cash_used'],'remarks'=>'Cash advance applied to sale']));
+            if ($result['cash_used'] > 0) {
+                CustomerAdvanceLedger::create(array_merge($common,['entry_type'=>'sale_adjust_cash','cash_out'=>$result['cash_used'],'remarks'=>'Cash advance applied to sale']));
+            }
             $sale->update(['net_total'=>$result['net_cash']]);
             foreach ($sale->saleItems()->orderBy('id')->get() as $index=>$line) {
                 $line->update(['total_amount'=>$result['line_cash'][$index]]);

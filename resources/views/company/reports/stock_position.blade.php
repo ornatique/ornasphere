@@ -90,13 +90,29 @@
                     <tbody id="supplier-balances"><tr><td colspan="5">Loading supplier balances…</td></tr></tbody>
                 </table></div>
             </section>
+            <section class="border rounded p-3 mb-4">
+                <h4>Casting worker silver debit balances</h4>
+                <p>Outstanding worker silver advances are account balances, shown separately from physical item stock. Later raw-silver Jobwork Issues settle the oldest debit first.</p>
+                <div class="table-responsive"><table class="table table-bordered mb-0">
+                    <thead><tr><th>Worker</th><th>Branch</th><th>Silver debit balance (g)</th></tr></thead>
+                    <tbody id="worker-silver-balances"><tr><td colspan="3">Loading worker balances...</td></tr></tbody>
+                </table></div>
+            </section>
+            <section class="border rounded p-3 mb-4">
+                <h4>Worker Bhuko stock balances</h4>
+                <p>Receive Bhuko is credited to the worker who received it. Bhuko used from a source voucher is debited from that source voucher's worker. This account view is separate from physical item stock.</p>
+                <div class="table-responsive"><table class="table table-bordered mb-0">
+                    <thead><tr><th>Worker</th><th>Branch</th><th>Tree Cutting Receive (Credit g)</th><th>Casting Receive (Credit g)</th><th>Used from voucher (Debit g)</th><th>Available Bhuko (g)</th></tr></thead>
+                    <tbody id="worker-bhuko-balances"><tr><td colspan="6">Loading worker Bhuko balances...</td></tr></tbody>
+                </table></div>
+            </section>
             <table class="table table-bordered" id="stockTable">
                 <thead>
                     <tr>
                         <th>#</th>
                         <th>Item</th>
-                        <th>Stock Type</th>
-                        <th>Party</th>
+                        <th>Stock Types</th>
+                        <th>Parties</th>
                         <th>Qty Pcs</th>
                         <th>Gross Wt</th>
                         <th>Other Wt</th>
@@ -177,6 +193,36 @@ $(function () {
             const tr = document.createElement('tr'), td = document.createElement('td');
             td.colSpan = 5; td.textContent = missingBalances ? 'Supplier balances were not returned. Update the report controller and SupplierMetalBalances service on the server.' : 'No supplier balances for the selected supplier and branches.';
             tr.appendChild(td); balances.appendChild(tr);
+        }
+        const workerBalances = document.getElementById('worker-silver-balances');
+        workerBalances.replaceChildren();
+        const workerRows = (json && json.worker_silver_balances) || [];
+        workerRows.forEach(function (row) {
+            const tr = document.createElement('tr');
+            [row.worker_name, row.branch_name, '-' + Number(row.debit_balance).toFixed(3)].forEach(function (value) {
+                const td = document.createElement('td'); td.textContent = value; tr.appendChild(td);
+            });
+            workerBalances.appendChild(tr);
+        });
+        if (!workerRows.length) {
+            const tr = document.createElement('tr'), td = document.createElement('td');
+            td.colSpan = 3; td.textContent = 'No outstanding casting worker silver debits for the selected branches.';
+            tr.appendChild(td); workerBalances.appendChild(tr);
+        }
+        const bhukoBalances = document.getElementById('worker-bhuko-balances');
+        bhukoBalances.replaceChildren();
+        const bhukoRows = (json && json.worker_bhuko_balances) || [];
+        bhukoRows.forEach(function (row) {
+            const tr = document.createElement('tr');
+            [row.worker_name, row.branch_name, Number(row.tree_cutting_credit).toFixed(3), Number(row.casting_receive_credit).toFixed(3), (Number(row.bhuko_debit) > 0 ? '-' : '') + Number(row.bhuko_debit).toFixed(3), Number(row.available_balance).toFixed(3)].forEach(function (value) {
+                const td = document.createElement('td'); td.textContent = value; tr.appendChild(td);
+            });
+            bhukoBalances.appendChild(tr);
+        });
+        if (!bhukoRows.length) {
+            const tr = document.createElement('tr'), td = document.createElement('td');
+            td.colSpan = 6; td.textContent = 'No worker Bhuko receipts or usage recorded for the selected branches.';
+            tr.appendChild(td); bhukoBalances.appendChild(tr);
         }
         const summary = (json && json.summary) ? json.summary : {};
         $('#stockSummary [data-summary]').each(function () {

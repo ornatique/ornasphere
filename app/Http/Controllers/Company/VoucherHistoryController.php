@@ -12,8 +12,11 @@ use App\Models\TreeCuttingIssueItem;
 use App\Models\TreeCuttingOfficeItem;
 use App\Models\TreeCuttingReceiveItem;
 use App\Models\VacuumVoucher;
+use App\Services\CastingBhukoStock;
+use App\Services\CastingJobworkStock;
 use Barryvdh\DomPDF\Facade\Pdf;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 
 class VoucherHistoryController extends Controller
 {
@@ -178,6 +181,33 @@ class VoucherHistoryController extends Controller
             ->orderBy('id')
             ->get();
 
+        $bhukoIssue = DB::table('casting_bhuko_issues')
+            ->where('company_id', $companyId)
+            ->where('vacuum_voucher_id', $voucher->id)
+            ->first();
+        $bhukoSourceVoucherId = $bhukoIssue
+            ? (int) ($bhukoIssue->source_vacuum_voucher_id ?: $voucher->id)
+            : null;
+        $bhukoSourceVoucher = $bhukoSourceVoucherId
+            ? VacuumVoucher::where('company_id', $companyId)->find($bhukoSourceVoucherId)
+            : null;
+        $bhukoSourceStock = $bhukoSourceVoucherId
+            ? CastingBhukoStock::forSourceVoucher($companyId, $bhukoSourceVoucherId, (int) $voucher->id)
+            : null;
+        $castingSilverIssued = round((float) $metalIssueItems->sum(fn ($item) => (float) ($item->issue_silver_wt ?? 0)), 3);
+        $castingSilverAllocated = app(CastingJobworkStock::class)
+            ->consumedWeightForCastingVoucher($companyId, (int) $voucher->id);
+        $castingEmergencySilverShortfall = (float) DB::table('casting_worker_silver_ledger')
+            ->where('company_id', $companyId)
+            ->where('source_type', 'casting_voucher')
+            ->where('source_id', $voucher->id)
+            ->where('entry_type', 'debit')
+            ->sum('weight');
+        $castingWorkerSilverUdhar = $voucher->job_worker_id
+            ? app(\App\Services\CastingWorkerSilverLedger::class)->balance($companyId, (int) $voucher->job_worker_id)
+            : 0.0;
+        $castingSilverAvailable = round(max($castingSilverIssued - $castingSilverAllocated - $castingEmergencySilverShortfall, 0), 3);
+
         return [
             'summary' => [
                 'total_pcs' => $voucher->items->count(),
@@ -198,6 +228,23 @@ class VoucherHistoryController extends Controller
                 ]),
             ],
             'casting_metal_issue' => [
+                'silver_stock' => [
+                    'worker' => $voucher->jobWorker?->name ?? '-',
+                    'issued' => $this->decimal($castingSilverIssued),
+                    'allocated' => $this->decimal($castingSilverAllocated),
+                    'available' => $this->decimal($castingSilverAvailable),
+                    'emergency_shortfall' => $this->decimal($castingEmergencySilverShortfall),
+                    'worker_silver_udhar' => $this->decimal($castingWorkerSilverUdhar > 0.0005 ? -$castingWorkerSilverUdhar : 0),
+                    'reason' => trim((string) ($voucher->casting_jobwork_reason ?? '')) ?: '-',
+                ],
+                'bhuko' => [
+                    'source_voucher_no' => $bhukoSourceVoucher?->voucher_no ?? '-',
+                    'source_voucher_date' => $bhukoSourceVoucher?->voucher_date ? $bhukoSourceVoucher->voucher_date->format('d-m-Y') : '-',
+                    'tree_cutting_received' => $this->decimal($bhukoSourceStock['tree_cutting_received'] ?? 0),
+                    'casting_received' => $this->decimal($bhukoSourceStock['casting_received'] ?? 0),
+                    'used' => $this->decimal($bhukoIssue?->bhuko_used ?? 0),
+                    'source_balance' => $bhukoSourceStock ? $this->decimal($bhukoSourceStock['available']) : '-',
+                ],
                 'totals' => [
                     'silver_wt' => $this->decimal($metalIssueItems->sum(fn($item) => (float) ($item->voucherItem?->silver_wt ?? 0))),
                     'issue_silver_wt' => $this->decimal($metalIssueItems->sum(fn($item) => (float) ($item->issue_silver_wt ?? 0))),

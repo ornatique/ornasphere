@@ -141,6 +141,10 @@ class SaleController extends Controller
                         'slug' => $company->slug,
                         'encryptedId' => $encryptedId
                     ]);
+                    $pdfOptionsUrl = route('company.sales.pdf-options', [
+                        'slug' => $company->slug,
+                        'encryptedId' => $encryptedId
+                    ]);
 
                     $editUrl = route('company.sales.edit', [
                         'slug' => $company->slug,
@@ -156,6 +160,8 @@ class SaleController extends Controller
                     return $editBtn . '
                     <a href="' . $pdfUrl . '" 
                        target="_blank"
+                       data-sale-pdf-options="1"
+                       data-pdf-options-url="' . $pdfOptionsUrl . '"
                        class="btn btn-sm btn-info me-1">
                         View
                     </a>
@@ -1565,7 +1571,52 @@ class SaleController extends Controller
         ));
     }
 
-    public function viewPdf($slug, $encryptedId)
+    public function pdfOptions(Request $request, $slug, $encryptedId)
+    {
+        $company = Company::where('slug', $slug)->firstOrFail();
+        $saleId = (int) Crypt::decryptString($encryptedId);
+        $sale = Sale::with(['customer', 'saleItems'])
+            ->where('company_id', $company->id)
+            ->findOrFail($saleId);
+
+        $saleAdvanceUsage = $this->getSaleAdvanceUsage((int) $company->id, (int) $sale->id);
+        $cashAdvanceApplied = (float) ($saleAdvanceUsage['cash_used'] ?? 0);
+        $currentAmount = $cashAdvanceApplied > 0.000001
+            ? (float) $sale->net_total + $cashAdvanceApplied
+            : (float) $this->saleCashPayableTotal($sale);
+        $currentMetalDebit = (float) $sale->saleItems
+            ->filter(fn ($line) => (float) ($line->metal_rate ?? 0) <= 0.000001)
+            ->sum('fine_weight');
+
+        $previousBills = $this->previousPendingSalesForVoucher($sale)->values();
+        $previousTotals = [
+            'qty' => (float) $previousBills->sum('qty'),
+            'total_amount' => (float) $previousBills->sum('total_amount'),
+            'fine_weight' => (float) $previousBills->sum('fine_weight'),
+            'received_amount' => (float) $previousBills->sum('received_amount'),
+            'pending_amount' => (float) $previousBills->sum('pending_amount'),
+            'metal_debit' => (float) $previousBills->sum('metal_debit'),
+        ];
+
+        return response()->json([
+            'success' => true,
+            'current_voucher' => [
+                'voucher_no' => (string) ($sale->voucher_no ?? '-'),
+                'date' => $sale->sale_date ? Carbon::parse($sale->sale_date)->format('d-m-Y') : '-',
+                'party' => optional($sale->customer)->name ?? '-',
+                'amount' => $currentAmount,
+                'metal_debit' => $currentMetalDebit,
+            ],
+            'previous_pending_bills' => $previousBills,
+            'previous_totals' => $previousTotals,
+            'final_totals' => [
+                'amount' => $currentAmount + $previousTotals['pending_amount'],
+                'metal_debit' => $currentMetalDebit + $previousTotals['metal_debit'],
+            ],
+        ]);
+    }
+
+    public function viewPdf(Request $request, $slug, $encryptedId)
     {
         $company = Company::where('slug', $slug)->firstOrFail();
         $saleId = (int) Crypt::decryptString($encryptedId);
@@ -1582,8 +1633,15 @@ class SaleController extends Controller
         $advanceSummary = $this->getAdvanceSummary($company->id, (int) ($sale->customer_id ?? 0), $sale->sale_date);
         $saleAdvanceUsage = $this->getSaleAdvanceUsage($company->id, (int) $sale->id);
         $cashPayableTotal = $this->saleCashPayableTotal($sale);
-        $previousPendingSales = $this->previousPendingSalesForVoucher($sale);
-        $pdf = Pdf::loadView('company.sales.invoice_pdf', compact('sale', 'company', 'advanceSummary', 'saleAdvanceUsage', 'cashPayableTotal', 'previousPendingSales'))
+        $previousPendingMode = strtolower((string) $request->query('previous_pending_mode', ''));
+        if (!in_array($previousPendingMode, ['current', 'summary', 'details'], true)) {
+            $previousPendingMode = $request->boolean('include_previous_pending_bills') ? 'details' : 'current';
+        }
+        $includePreviousPendingBills = $previousPendingMode !== 'current';
+        $previousPendingSales = $includePreviousPendingBills
+            ? $this->previousPendingSalesForVoucher($sale)
+            : collect();
+        $pdf = Pdf::loadView('company.sales.invoice_pdf', compact('sale', 'company', 'advanceSummary', 'saleAdvanceUsage', 'cashPayableTotal', 'previousPendingSales', 'includePreviousPendingBills', 'previousPendingMode'))
             ->setPaper('a4', 'portrait');
 
         return $pdf->stream('Invoice-' . $sale->voucher_no . '.pdf');

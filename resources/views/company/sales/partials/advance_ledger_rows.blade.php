@@ -12,9 +12,9 @@
         <td>{{ optional($row->customer)->name ?? '-' }}</td>
         <td>
             @if($row->reference_type === 'sale' && $row->entry_type === 'sale_adjust_cash')
-                Sale Cash Credit Applied
+                Sale Cash
             @elseif($row->reference_type === 'sale' && $row->entry_type === 'purchase_adjust_metal')
-                Sale Fine Metal Credit Applied
+                Sale Metal
             @elseif($row->entry_type === 'convert_to_metal')
                 Rupees Convert To Metal
             @elseif($row->entry_type === 'convert_to_rupees')

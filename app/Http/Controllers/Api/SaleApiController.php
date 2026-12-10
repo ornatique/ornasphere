@@ -3165,6 +3165,93 @@ class SaleApiController extends Controller
             ->values();
     }
 
+    public function pdfOptions(Request $request, $id)
+    {
+        $companyId = \App\Services\CompanyBranches::apiManagementCompanyId($request);
+        $sale = Sale::with(['customer', 'saleItems.itemset.item', 'saleItems.product'])
+            ->where('company_id', $companyId)
+            ->find($id);
+
+        if (!$sale) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Sale not found.',
+                'code' => 'NOT_FOUND',
+            ], 404);
+        }
+
+        $selectedPdfMode = strtolower((string) $request->query('previous_pending_mode', 'current'));
+        if (!in_array($selectedPdfMode, ['current', 'summary', 'details'], true)) {
+            return response()->json([
+                'success' => false,
+                'message' => 'previous_pending_mode must be current, summary, or details.',
+                'code' => 'INVALID_PDF_MODE',
+            ], 422);
+        }
+
+        $saleAdvanceUsage = $this->getSaleAdvanceUsage($companyId, $sale);
+        $cashAdvanceApplied = (float) ($saleAdvanceUsage['cash_used'] ?? 0);
+        $currentAmount = $cashAdvanceApplied > 0.000001
+            ? (float) $sale->net_total + $cashAdvanceApplied
+            : (float) $this->saleCashPayableTotal($sale);
+        $currentMetalDebit = (float) $sale->saleItems
+            ->filter(fn ($line) => (float) ($line->metal_rate ?? 0) <= 0.000001)
+            ->sum('fine_weight');
+
+        $previousBills = $this->previousPendingSalesForVoucher($sale)->values();
+        $previousTotals = [
+            'qty' => (float) $previousBills->sum('qty'),
+            'total_amount' => (float) $previousBills->sum('total_amount'),
+            'fine_weight' => (float) $previousBills->sum('fine_weight'),
+            'received_amount' => (float) $previousBills->sum('received_amount'),
+            'pending_amount' => (float) $previousBills->sum('pending_amount'),
+            'metal_debit' => (float) $previousBills->sum('metal_debit'),
+        ];
+        $finalAmount = $currentAmount + ($selectedPdfMode === 'current' ? 0 : $previousTotals['pending_amount']);
+        $finalMetalDebit = $currentMetalDebit + ($selectedPdfMode === 'current' ? 0 : $previousTotals['metal_debit']);
+        $currentVoucher = [
+            'voucher_no' => (string) ($sale->voucher_no ?? '-'),
+            'date' => $sale->sale_date ? Carbon::parse($sale->sale_date)->format('d-m-Y') : '-',
+            'party' => optional($sale->customer)->name ?? '-',
+            'amount' => $currentAmount,
+            'metal_debit' => $currentMetalDebit,
+        ];
+
+        return response()->json([
+            'success' => true,
+            'message' => 'Sale PDF preview options fetched successfully.',
+            'data' => [
+                'sale_id' => (int) $sale->id,
+                'pdf_url' => route('api.sales.pdf', ['id' => $sale->id]),
+                'pdf_mode_parameter' => 'previous_pending_mode',
+                'selected_pdf_mode' => $selectedPdfMode,
+                'current_voucher' => $currentVoucher,
+                'previous_pending_bills' => $previousBills,
+                'previous_totals' => $previousTotals,
+                'final_totals' => [
+                    'amount' => $finalAmount,
+                    'metal_debit' => $finalMetalDebit,
+                ],
+                'pdf_preview' => [
+                    'mode' => $selectedPdfMode,
+                    'current_voucher' => $currentVoucher,
+                    'previous_pending_bills' => $selectedPdfMode === 'details' ? $previousBills : [],
+                    'previous_totals' => $selectedPdfMode === 'current' ? null : $previousTotals,
+                    'final_totals' => [
+                        'amount' => $finalAmount,
+                        'metal_debit' => $finalMetalDebit,
+                    ],
+                ],
+                'pdf_formats' => [
+                    ['mode' => 'summary', 'label' => 'Previous bills — grand total only'],
+                    ['mode' => 'details', 'label' => 'Previous vouchers + grand total'],
+                    ['mode' => 'current', 'label' => 'Current sale only'],
+                ],
+                'default_pdf_mode' => 'current',
+            ],
+        ]);
+    }
+
     public function pdf(Request $request, $id)
     {
         $companyId = \App\Services\CompanyBranches::apiManagementCompanyId($request);
@@ -3184,9 +3271,22 @@ class SaleApiController extends Controller
         $advanceSummary = $this->getAdvanceSummary($companyId, (int) ($sale->customer_id ?? 0), $sale->sale_date);
         $saleAdvanceUsage = $this->getSaleAdvanceUsage($companyId, $sale);
         $cashPayableTotal = $this->saleCashPayableTotal($sale);
-        $previousPendingSales = $this->previousPendingSalesForVoucher($sale);
+        $previousPendingMode = strtolower((string) $request->query('previous_pending_mode', ''));
+        if ($previousPendingMode === '') {
+            $previousPendingMode = 'current';
+        } elseif (!in_array($previousPendingMode, ['current', 'summary', 'details'], true)) {
+            return response()->json([
+                'success' => false,
+                'message' => 'previous_pending_mode must be current, summary, or details.',
+                'code' => 'INVALID_PDF_MODE',
+            ], 422);
+        }
+        $includePreviousPendingBills = $previousPendingMode !== 'current';
+        $previousPendingSales = $includePreviousPendingBills
+            ? $this->previousPendingSalesForVoucher($sale)
+            : collect();
 
-        $pdf = Pdf::loadView('company.sales.invoice_pdf', compact('sale', 'company', 'advanceSummary', 'saleAdvanceUsage', 'cashPayableTotal', 'previousPendingSales'))
+        $pdf = Pdf::loadView('company.sales.invoice_pdf', compact('sale', 'company', 'advanceSummary', 'saleAdvanceUsage', 'cashPayableTotal', 'previousPendingSales', 'includePreviousPendingBills', 'previousPendingMode'))
             ->setPaper('a4', 'portrait');
 
         $filename = 'sale-voucher-' . ($sale->voucher_no ?: $sale->id) . '.pdf';

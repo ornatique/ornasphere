@@ -9,10 +9,11 @@
         <div class="card-body">
             <p>{{ $company->name }} · {{ $sale->customer?->name }} · {{ $sale->sale_date }}</p>
             <div class="d-flex flex-wrap" style="gap:12px">
-                <a class="btn btn-primary" href="{{ route('company.sales.pdf', [$company->slug, $encryptedId]) }}" target="_blank" rel="noopener">View PDF</a>
+                <a class="btn btn-primary" href="{{ route('company.sales.pdf', [$company->slug, $encryptedId]) }}" target="_blank" rel="noopener" data-sale-pdf-options="1" data-pdf-options-url="{{ route('company.sales.pdf-options', [$company->slug, $encryptedId]) }}">View PDF</a>
                 <a class="btn btn-info" href="{{ route('company.sales.index', $company->slug) }}">View Sales List</a>
             </div>
         </div>
     </div>
 </div>
+@include('company.sales.partials.pdf_options_modal')
 @endsection

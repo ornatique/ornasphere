@@ -8,6 +8,12 @@ class Company extends Model
 {
     protected static function booted(): void
     {
+        static::created(function (Company $company) {
+            if (\Illuminate\Support\Facades\Schema::hasColumn('items', 'is_system')) {
+                \App\Services\BhukoItemProvisioner::ensureForCompany((int) $company->id);
+            }
+        });
+
         static::updated(function (Company $company) {
             if ($company->wasChanged('status') && !(bool) $company->status) {
                 \App\Services\CompanyDeactivation::resetUsers($company);
