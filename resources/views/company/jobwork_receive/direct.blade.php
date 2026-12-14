@@ -71,7 +71,7 @@
     <div class="card direct-receive-card">
         <div class="card-header d-flex justify-content-between align-items-center">
             <div>
-                <h4 class="card-title mb-1">{{ $isEdit ? 'Edit Direct Jobwork Receive' : 'Direct Jobwork Receive' }}</h4>
+                <h4 class="card-title mb-1">{{ $isEdit ? 'Edit Jobwork Receive' : 'Jobwork Receive' }}</h4>
                 <div class="direct-receive-subtitle">Receive jobwork directly without selecting a jobwork issue voucher.</div>
             </div>
             <div class="d-flex gap-2">
@@ -101,11 +101,11 @@
 
                 <div class="direct-receive-panel mb-3">
                     <div class="row g-3">
-                        <div class="col-md-6">
+                        <div class="col-md-4">
                             <label class="form-label">Receive Date</label>
                             <input type="date" name="receive_date" class="form-control" value="{{ old('receive_date', $isEdit ? optional($receive->receive_date)->toDateString() : now()->toDateString()) }}" required>
                         </div>
-                        <div class="col-md-6">
+                        <div class="col-md-4">
                             <label class="form-label">Customer</label>
                             <select name="customer_id" class="form-select direct-select" required>
                                 <option value="">Select Customer</option>
@@ -113,6 +113,16 @@
                                     <option value="{{ $customer->id }}" @selected((string) old('customer_id', $isEdit ? $receive->customer_id : '') === (string) $customer->id)>{{ $customer->name }}</option>
                                 @endforeach
                             </select>
+                        </div>
+                        <div class="col-md-4">
+                            <label class="form-label" for="production_step_id">Production Step</label>
+                            <select id="production_step_id" name="production_step_id" class="form-select direct-select">
+                                <option value="">Not applicable — Raw material receipt</option>
+                                @foreach($productionSteps as $step)
+                                    <option value="{{ $step->id }}" @selected((string) old('production_step_id', $isEdit ? $receive->production_step_id : '') === (string) $step->id)>{{ $step->name }}</option>
+                                @endforeach
+                            </select>
+                            <small class="text-muted">Select the completed production step, if applicable.</small>
                         </div>
                     </div>
                 </div>
@@ -255,7 +265,7 @@
 
             <div class="card-footer d-flex justify-content-end gap-2">
                 <a href="{{ route('company.jobwork-receive.index', $company->slug) }}" class="btn btn-info">Back</a>
-                <button type="submit" class="btn btn-success">{{ $isEdit ? 'Update Direct Receive' : 'Save Direct Receive' }}</button>
+                <button type="submit" class="btn btn-success">{{ $isEdit ? 'Update Jobwork Receive' : 'Save Jobwork Receive' }}</button>
             </div>
         </form>
     </div>

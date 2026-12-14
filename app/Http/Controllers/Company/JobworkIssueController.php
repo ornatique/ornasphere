@@ -191,6 +191,7 @@ class JobworkIssueController extends Controller
                 'jobwork_date' => $validated['jobwork_date'],
                 'job_worker_id' => $validated['job_worker_id'],
                 'casting_voucher_id' => null,
+                'source_receive_id' => $validated['source_receive_id'] ?? null,
                 'production_step_id' => $validated['production_step_id'],
                 'remarks' => $validated['remarks'] ?? null,
                 'created_by' => auth()->id(),
@@ -269,6 +270,9 @@ class JobworkIssueController extends Controller
         $company = Company::whereSlug($slug)->firstOrFail();
         $id = Crypt::decryptString($encryptedId);
         $issue = JobworkIssue::where('company_id', $company->id)->findOrFail($id);
+        if (!$request->exists('source_receive_id')) {
+            $request->merge(['source_receive_id' => $issue->source_receive_id]);
+        }
         $validated = $this->validatePayload($request, $company->id, (int) $issue->id);
 
         DB::transaction(function () use ($issue, $validated, $request) {
@@ -282,6 +286,7 @@ class JobworkIssueController extends Controller
                 'jobwork_date' => $validated['jobwork_date'],
                 'job_worker_id' => $validated['job_worker_id'],
                 'casting_voucher_id' => null,
+                'source_receive_id' => $validated['source_receive_id'] ?? null,
                 'production_step_id' => $validated['production_step_id'],
                 'remarks' => $validated['remarks'] ?? null,
                 'updated_by' => auth()->id(),
@@ -488,6 +493,7 @@ class JobworkIssueController extends Controller
     {
         $validated = $request->validate([
             'jobwork_date' => ['required', 'date'],
+            'source_receive_id' => ['nullable', 'integer', Rule::exists('jobwork_receives', 'id')->where(fn ($q) => $q->where('company_id', $companyId))],
             'job_worker_id' => [
                 'required',
                 'integer',

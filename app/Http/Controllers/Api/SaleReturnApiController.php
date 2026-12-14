@@ -18,13 +18,17 @@ use App\Models\ApprovalItem;
 use Illuminate\Support\Facades\Schema;
 use App\Models\ItemSet;
 use App\Models\Company;
+use App\Models\Customer;
 use App\Services\TransactionItemGuard;
 
 class SaleReturnApiController extends Controller
 {
     public function list_of_return(Request $request)
     {
-        $request->validate(['voucher_id'=>'sometimes|required|integer|min:1']);
+        $request->validate([
+            'voucher_id' => 'sometimes|required|integer|min:1',
+            'customer_id' => 'sometimes|required|integer|min:1',
+        ]);
         return \App\Services\SalesApiBranches::listing($request, fn ($companyId) => $this->listForCompany($request, $companyId), 'Approval Return');
     }
 
@@ -41,6 +45,15 @@ class SaleReturnApiController extends Controller
         ])
             ->where('company_id', $companyId)
             ->when($request->filled('voucher_id'), fn ($q) => $q->whereKey($request->integer('voucher_id')))
+            ->when($request->filled('customer_id'), function ($q) use ($request) {
+                $customerId = $request->integer('customer_id');
+                $q->where(function ($party) use ($customerId) {
+                    $party->whereHas('sale', fn ($sale) => $sale->where('customer_id', $customerId))
+                        ->orWhereHas('approval', fn ($approval) => $approval->where('customer_id', $customerId))
+                        ->orWhereHas('items.saleItem.sale', fn ($sale) => $sale->where('customer_id', $customerId))
+                        ->orWhereHas('items.approvalItem.approval', fn ($approval) => $approval->where('customer_id', $customerId));
+                });
+            })
             ->when($request->filled('from_date'), fn ($q) => $q->whereDate('return_date','>=',$request->from_date))
             ->when($request->filled('to_date'), fn ($q) => $q->whereDate('return_date','<=',$request->to_date))
             ->when($request->filled('source_type'), fn ($q) => $q->where('source_type',$request->source_type))
@@ -134,6 +147,163 @@ class SaleReturnApiController extends Controller
             'success' => true,
             'data' => $rows
         ]);
+    }
+
+    /**
+     * Return only sale labels that are still returnable for the selected party.
+     * This is the API equivalent of the web Return Sold Items filter panel.
+     */
+    public function eligibleSoldItems(Request $request)
+    {
+        $companyId = (int) \App\Services\CompanyBranches::apiManagementCompanyId($request);
+        $validated = $request->validate([
+            'customer_id' => 'required|integer|min:1',
+            'search' => 'nullable|string|max:191',
+            'item_name' => 'nullable|string|max:191',
+            'sale_voucher' => 'nullable|string|max:191',
+            'per_page' => 'nullable|integer|min:1|max:200',
+        ]);
+
+        $customer = Customer::query()
+            ->where('company_id', $companyId)
+            ->where('is_active', 1)
+            ->find($validated['customer_id']);
+
+        if (!$customer) {
+            return response()->json(['success' => false, 'message' => 'Active party not found for this company.'], 404);
+        }
+
+        $eligible = $this->eligibleSaleItemsQuery($companyId, (int) $customer->id);
+
+        // Voucher choices stay party-scoped and include vouchers even while another filter is typed.
+        $eligibleSaleIds = (clone $eligible)->select('sale_items.sale_id')->distinct();
+        $vouchers = Sale::query()
+            ->where('company_id', $companyId)
+            ->where('customer_id', $customer->id)
+            ->whereIn('id', $eligibleSaleIds)
+            ->orderByDesc('sale_date')
+            ->orderByDesc('id')
+            ->get(['id', 'voucher_no', 'sale_date'])
+            ->map(fn (Sale $sale) => [
+                'sale_id' => (int) $sale->id,
+                'voucher_no' => (string) $sale->voucher_no,
+                'sale_date' => optional($sale->sale_date)->format('Y-m-d'),
+                'display' => trim((string) $sale->voucher_no . ' · ' . optional($sale->sale_date)->format('Y-m-d')),
+            ])
+            ->values();
+
+        $search = trim((string) ($validated['search'] ?? ''));
+        $itemName = trim((string) ($validated['item_name'] ?? ''));
+        $saleVoucher = trim((string) ($validated['sale_voucher'] ?? ''));
+
+        $eligible
+            ->when($search !== '', function ($query) use ($search) {
+                $query->where(function ($filter) use ($search) {
+                    $filter->whereHas('itemset', function ($set) use ($search) {
+                        $set->where('qr_code', 'LIKE', "%{$search}%")
+                            ->orWhere('barcode', 'LIKE', "%{$search}%")
+                            ->orWhere('HUID', 'LIKE', "%{$search}%")
+                            ->orWhere('serial_no', 'LIKE', "%{$search}%");
+                    })
+                    ->orWhereHas('itemset.item', fn ($item) => $item->where('item_name', 'LIKE', "%{$search}%"))
+                    ->orWhereHas('product', fn ($item) => $item->where('item_name', 'LIKE', "%{$search}%"))
+                    ->orWhereHas('sale', fn ($sale) => $sale->where('voucher_no', 'LIKE', "%{$search}%"));
+                });
+            })
+            ->when($itemName !== '', function ($query) use ($itemName) {
+                $query->where(function ($filter) use ($itemName) {
+                    $filter->whereHas('itemset.item', fn ($item) => $item->where('item_name', 'LIKE', "%{$itemName}%"))
+                        ->orWhereHas('product', fn ($item) => $item->where('item_name', 'LIKE', "%{$itemName}%"));
+                });
+            })
+            ->when($saleVoucher !== '', function ($query) use ($saleVoucher) {
+                $query->whereHas('sale', function ($sale) use ($saleVoucher) {
+                    $sale->where('voucher_no', $saleVoucher);
+                    if (ctype_digit($saleVoucher)) {
+                        $sale->orWhere('id', (int) $saleVoucher);
+                    }
+                });
+            });
+
+        $perPage = (int) ($validated['per_page'] ?? 50);
+        $page = $eligible->with(['sale:id,customer_id,voucher_no,sale_date', 'itemset.item', 'product'])
+            ->orderByDesc('sale_items.id')
+            ->paginate($perPage)
+            ->through(function (SaleItem $saleItem) {
+                $set = $saleItem->itemset;
+                $item = optional($set)->item ?? $saleItem->product;
+                return [
+                    'sale_item_id' => (int) $saleItem->id,
+                    'sale_id' => (int) $saleItem->sale_id,
+                    'sale_voucher' => optional($saleItem->sale)->voucher_no,
+                    'sale_date' => optional(optional($saleItem->sale)->sale_date)->format('Y-m-d'),
+                    'itemset_id' => (int) ($saleItem->itemset_id ?? 0),
+                    'label' => optional($set)->qr_code,
+                    'qr_code' => optional($set)->qr_code,
+                    'barcode' => optional($set)->barcode,
+                    'huid' => optional($set)->HUID,
+                    'serial_no' => optional($set)->serial_no,
+                    'item_id' => (int) (optional($set)->item_id ?? $saleItem->product_id ?? 0),
+                    'item_name' => optional($item)->item_name,
+                    'qty' => max(1, (int) ($saleItem->qty ?? 1)),
+                    'gross_weight' => (float) ($saleItem->gross_weight ?? optional($set)->gross_weight ?? 0),
+                    'other_weight' => (float) ($saleItem->other_weight ?? optional($set)->other ?? 0),
+                    'net_weight' => (float) ($saleItem->net_weight ?? optional($set)->net_weight ?? 0),
+                    'purity' => (float) ($saleItem->purity ?? optional($item)->purity ?? 0),
+                    'waste_percent' => (float) ($saleItem->waste_percent ?? 0),
+                    'fine_weight' => (float) ($saleItem->fine_weight ?? 0),
+                    'original_amount' => (float) ($saleItem->total_amount ?? 0),
+                ];
+            });
+
+        $history = SaleReturn::query()
+            ->withCount('items')
+            ->where('company_id', $companyId)
+            ->whereIn('source_type', ['sale', 'mixed'])
+            ->whereHas('items.saleItem.sale', fn ($sale) => $sale->where('customer_id', $customer->id)->where('company_id', $companyId))
+            ->latest('id')
+            ->limit(50)
+            ->get(['id', 'return_voucher_no', 'return_date', 'remarks', 'return_total', 'source_type'])
+            ->map(fn (SaleReturn $return) => [
+                'return_id' => (int) $return->id,
+                'return_voucher_no' => (string) $return->return_voucher_no,
+                'return_date' => optional($return->return_date)->format('Y-m-d'),
+                'remarks' => (string) ($return->remarks ?? ''),
+                'item_count' => (int) $return->items_count,
+                'return_total' => (float) $return->return_total,
+                'pdf_url' => url('/api/returns/pdf/' . $return->id),
+            ])
+            ->values();
+
+        return response()->json([
+            'success' => true,
+            'message' => 'Eligible sold items fetched for the selected party.',
+            'party' => ['customer_id' => (int) $customer->id, 'name' => (string) $customer->name],
+            'sale_vouchers' => $vouchers,
+            'items' => $page->items(),
+            'history' => $history,
+            'pagination' => [
+                'current_page' => $page->currentPage(),
+                'per_page' => $page->perPage(),
+                'total' => $page->total(),
+                'last_page' => $page->lastPage(),
+            ],
+        ]);
+    }
+
+    private function eligibleSaleItemsQuery(int $companyId, int $customerId)
+    {
+        return SaleItem::query()
+            ->whereHas('sale', fn ($sale) => $sale->where('company_id', $companyId)->where('customer_id', $customerId))
+            ->whereHas('itemset', fn ($set) => $set->where('company_id', $companyId)->where('is_sold', 1))
+            ->whereNotIn('sale_items.id', SaleReturnItem::query()->whereNotNull('sale_item_id')->select('sale_item_id'))
+            ->where(fn ($qty) => $qty->where('qty', 1)->orWhereNull('qty'))
+            ->whereNotExists(function ($newer) {
+                $newer->selectRaw('1')
+                    ->from('sale_items as newer')
+                    ->whereColumn('newer.itemset_id', 'sale_items.itemset_id')
+                    ->whereColumn('newer.id', '>', 'sale_items.id');
+            });
     }
 
     public function saleDetails($saleId)
@@ -398,25 +568,33 @@ class SaleReturnApiController extends Controller
         $user = auth()->user();
 
         $request->validate([
-            'qr_code' => 'required|string',
-            'customer_id' => 'required|integer',
+            'qr_code' => 'nullable|string|required_without_all:code,barcode',
+            'code' => 'nullable|string|required_without_all:qr_code,barcode',
+            'barcode' => 'nullable|string|required_without_all:qr_code,code',
+            'customer_id' => 'required|integer|min:1',
         ]);
 
-        $qr = $request->qr_code;
+        $scanCode = trim((string) ($request->input('qr_code') ?: $request->input('barcode') ?: $request->input('code')));
         $customerId = (int) $request->customer_id;
         $deviceId = trim((string) ($request->input('device_id') ?: $request->header('X-Device-Id')));
         $voucherSessionId = trim((string) $request->input('voucher_session_id'));
         $deviceEntryId = trim((string) $request->input('device_entry_id'));
 
-        $saleItem = SaleItem::whereHas('itemset', function ($q) use ($qr, $user) {
+        $saleItem = SaleItem::whereHas('itemset', function ($q) use ($scanCode) {
             $q->where('company_id', \App\Services\CompanyBranches::apiManagementCompanyId(request()))
-                ->where('qr_code', $qr);
+                ->where(function ($codeQuery) use ($scanCode) {
+                    $codeQuery->where('qr_code', $scanCode)
+                        ->orWhere('barcode', $scanCode)
+                        ->orWhere('HUID', $scanCode)
+                        ->orWhere('serial_no', $scanCode);
+                });
         })
             ->whereHas('sale', function ($q) use ($customerId, $user) {
                 $q->where('company_id', \App\Services\CompanyBranches::apiManagementCompanyId(request()))
                     ->where('customer_id', $customerId);
             })
             ->with('itemset.item')
+            ->latest('id')
             ->first();
 
         if (!$saleItem) {
@@ -465,12 +643,32 @@ class SaleReturnApiController extends Controller
         return response()->json([
             'success' => true,
             'message' => 'Added to return list',
+            'sale_item_id' => (int) $saleItem->id,
+            'sale_voucher' => optional($saleItem->sale)->voucher_no,
+            'label' => optional($saleItem->itemset)->qr_code,
+            'barcode' => optional($saleItem->itemset)->barcode,
+            'item_name' => optional(optional($saleItem->itemset)->item)->item_name,
             'quantity' => (int) $cart->qty,
             'remaining_returnable_quantity' => $soldQty - $returnedQty - (int) $cart->qty,
         ]);
     }
 
-    // Exact scanner endpoint for app (scan first, store later)
+    /** Scanner contract for mobile sold-item returns; session IDs bind scan and save. */
+    public function scanSoldItem(Request $request)
+    {
+        $request->validate([
+            'customer_id' => 'required|integer|min:1',
+            'device_id' => 'required|string|max:191',
+            'voucher_session_id' => 'required|string|max:191',
+            'qr_code' => 'nullable|string|required_without_all:code,barcode',
+            'code' => 'nullable|string|required_without_all:qr_code,barcode',
+            'barcode' => 'nullable|string|required_without_all:qr_code,code',
+        ]);
+
+        return $this->scanProduct($request);
+    }
+
+    // Exact scanner endpoint for approval returns (scan first, store later)
     public function scanQr(Request $request)
     {
         $user = auth()->user();
@@ -857,13 +1055,15 @@ class SaleReturnApiController extends Controller
 
             $return->update([
                 'return_total' => $total,
-                'refund_paid_amount' => (float) ($request->input('refund_paid_amount', 0) > 0
-                    ? $request->input('refund_paid_amount', 0)
-                    : $total),
+                'refund_paid_amount' => (float) $request->input('refund_paid_amount', 0),
             ]);
 
-            $sale->decrement('net_total', $total);
             $sale->increment('paid_amount', (float) ($return->refund_paid_amount ?? 0));
+            app(\App\Services\SaleSettlement::class)->syncAfterReturns(
+                $sale->fresh(),
+                (int) $return->id,
+                (int) $user->id
+            );
 
             ReturnCart::where('user_id', $user->id)
                 ->where('company_id', \App\Services\CompanyBranches::apiManagementCompanyId(request()))
@@ -898,6 +1098,11 @@ class SaleReturnApiController extends Controller
             'remove_items.*' => ['integer', 'distinct', 'min:1'],
             'approval_item_ids' => ['sometimes', 'array'],
             'approval_item_ids.*' => ['integer', 'distinct', 'min:1'],
+            'items' => ['sometimes', 'array'],
+            'items.*.approval_item_id' => ['required_with:items', 'integer', 'min:1'],
+            'items.*.qty' => ['sometimes', 'integer', 'min:1'],
+            'items.*.total_amount' => ['sometimes', 'numeric', 'min:0'],
+            'items.*.return_amount' => ['sometimes', 'numeric', 'min:0'],
             'row_payloads' => ['sometimes', 'array'],
             'row_payloads.*.id' => ['required_with:row_payloads', 'integer', 'min:1'],
             'row_payloads.*.qty' => ['sometimes', 'integer', 'min:1'],
@@ -916,6 +1121,9 @@ class SaleReturnApiController extends Controller
                     ? collect($data['approval_item_ids'])->map(fn ($v) => (int) $v)->unique()->values()
                     : null;
                 $rowPayloads = collect($data['row_payloads'] ?? [])->keyBy(fn ($row) => (int) ($row['id'] ?? $row['approval_item_id'] ?? 0));
+                foreach ($data['items'] ?? [] as $item) {
+                    $rowPayloads->put((int) $item['approval_item_id'], $item);
+                }
                 $removeIds = collect($data['remove_items'] ?? [])->map(fn ($v) => (int) $v)->unique()->values();
                 $addedApprovalIds = collect();
                 if ($selectedIds !== null) {
@@ -1054,6 +1262,105 @@ class SaleReturnApiController extends Controller
                         ->where('company_id', $companyId)
                         ->whereIn('approval_item_id', $addedApprovalIds->all())
                         ->delete();
+                }
+
+                foreach ($return->items()->with('approvalItem')->lockForUpdate()->get() as $row) {
+                    $approvalItem = $row->approvalItem;
+                    if (!$approvalItem) {
+                        throw \Illuminate\Validation\ValidationException::withMessages(['items' => 'The approval item for this return line could not be found.']);
+                    }
+                    $payload = $rowPayloads->get((int) $approvalItem->id);
+                    if (!$payload) continue;
+
+                    $currentQty = max(1, (int) ($row->qty ?? $approvalItem->qty ?? 1));
+                    $requestedQty = (int) ($payload['qty'] ?? $currentQty);
+                    $set = $approvalItem->itemSet ?? $approvalItem->legacyItemSet ?? $row->itemSet;
+                    if ($requestedQty < 1) {
+                        throw \Illuminate\Validation\ValidationException::withMessages(['items' => 'Return quantity must be greater than zero.']);
+                    }
+
+                    if ($requestedQty !== $currentQty) {
+                        if (!$set) {
+                            throw \Illuminate\Validation\ValidationException::withMessages(['items' => 'Item label missing; cannot adjust returned quantity.']);
+                        }
+                        $set = ItemSet::whereKey($set->id)->lockForUpdate()->firstOrFail();
+                        $originalAttributes = $approvalItem->getAttributes();
+                        unset($originalAttributes['id'], $originalAttributes['created_at'], $originalAttributes['updated_at']);
+                        $quantityFields = [
+                            'gross_weight' => 3, 'other_weight' => 3, 'net_weight' => 3,
+                            'total_fine_weight' => 3, 'metal_amount' => 2, 'labour_amount' => 2,
+                            'other_amount' => 2, 'total_amount' => 2, 'sale_price' => 2,
+                        ];
+                        $returnedAttributes = $originalAttributes;
+                        $returnedAttributes['qty'] = $requestedQty;
+                        $returnedAttributes['status'] = 'returned';
+
+                        if ($requestedQty < $currentQty) {
+                            $releasedQty = $currentQty - $requestedQty;
+                            \App\Services\BatchInventory::consume($set, $releasedQty);
+                            $returnedRatio = $requestedQty / $currentQty;
+                            $pendingRatio = $releasedQty / $currentQty;
+                            $pendingAttributes = $originalAttributes;
+                            $pendingAttributes['qty'] = $releasedQty;
+                            $pendingAttributes['status'] = 'pending';
+                            foreach ($quantityFields as $field => $precision) {
+                                if (array_key_exists($field, $originalAttributes) && $originalAttributes[$field] !== null) {
+                                    $fullValue = (float) $originalAttributes[$field];
+                                    $returnedAttributes[$field] = round($fullValue * $returnedRatio, $precision);
+                                    $pendingAttributes[$field] = round($fullValue * $pendingRatio, $precision);
+                                }
+                            }
+                            ApprovalItem::create($pendingAttributes);
+                        } else {
+                            $additionalQty = $requestedQty - $currentQty;
+                            $pendingItems = ApprovalItem::where('approval_id', $approvalItem->approval_id)
+                                ->where('status', 'pending')
+                                ->when($approvalItem->itemset_id, fn ($query) => $query->where('itemset_id', $approvalItem->itemset_id), fn ($query) => $query->where('qr_code', $approvalItem->qr_code))
+                                ->orderBy('id')
+                                ->lockForUpdate()
+                                ->get();
+                            if ((int) $pendingItems->sum('qty') < $additionalQty) {
+                                throw \Illuminate\Validation\ValidationException::withMessages(['items' => 'The approval does not have enough pending quantity to increase this return.']);
+                            }
+                            $remainingToTake = $additionalQty;
+                            foreach ($pendingItems as $pendingItem) {
+                                if ($remainingToTake <= 0) break;
+                                $pendingQty = max(1, (int) ($pendingItem->qty ?? 1));
+                                $takeQty = min($remainingToTake, $pendingQty);
+                                $leftQty = $pendingQty - $takeQty;
+                                if ($leftQty === 0) {
+                                    $pendingItem->delete();
+                                } else {
+                                    $pendingAttributes = $pendingItem->getAttributes();
+                                    $pendingRatio = $leftQty / $pendingQty;
+                                    $pendingAttributes['qty'] = $leftQty;
+                                    foreach ($quantityFields as $field => $precision) {
+                                        if (isset($pendingAttributes[$field])) {
+                                            $pendingAttributes[$field] = round((float) $pendingAttributes[$field] * $pendingRatio, $precision);
+                                        }
+                                    }
+                                    $pendingItem->update($pendingAttributes);
+                                }
+                                $remainingToTake -= $takeQty;
+                            }
+                            $returnedRatio = $requestedQty / $currentQty;
+                            foreach ($quantityFields as $field => $precision) {
+                                if (isset($originalAttributes[$field])) {
+                                    $returnedAttributes[$field] = round((float) $originalAttributes[$field] * $returnedRatio, $precision);
+                                }
+                            }
+                            \App\Services\BatchInventory::restore($set, $additionalQty);
+                        }
+
+                        $approvalItem->update($returnedAttributes);
+                    }
+
+                    $returnAmount = $payload['total_amount'] ?? $payload['return_amount'] ?? null;
+                    if ($returnAmount === null) {
+                        $returnAmount = (float) $row->return_amount * ($requestedQty / $currentQty);
+                    }
+                    $row->update(['qty' => $requestedQty, 'return_amount' => round((float) $returnAmount, 2)]);
+                    $this->refreshApprovalStatus((int) $approvalItem->approval_id);
                 }
 
                 $return->return_date = $data['return_date'] ?? $return->return_date;
@@ -1924,6 +2231,8 @@ class SaleReturnApiController extends Controller
             'customer_id' => 'required|integer',
             'device_id' => 'required|string|max:191',
             'voucher_session_id' => 'required|string|max:191',
+            'return_date' => 'nullable|date',
+            'remarks' => 'nullable|string|max:2000',
             'refund_paid_amount' => 'nullable|numeric|min:0',
             'refund_mode' => 'nullable|string|max:30',
             'refund_reference' => 'nullable|string|max:120',
@@ -2060,7 +2369,7 @@ class SaleReturnApiController extends Controller
                 'source_type' => $approvalIds->isNotEmpty() ? ($saleIds->isNotEmpty() ? 'mixed' : 'approval') : 'sale',
                 'source_id' => $approvalIds->count() === 1 ? $approvalIds->first() : null,
                 'return_voucher_no' => \App\Services\VoucherSeries::next($companyId, $approvalIds->isNotEmpty() ? 'AR' : 'SR'),
-                'return_date' => now(),
+                'return_date' => $request->input('return_date') ?: now(),
                 'remarks' => $request->input('remarks', $request->input('remark')),
                 'return_total' => 0,
                 'refund_paid_amount' => 0,
@@ -2110,11 +2419,6 @@ class SaleReturnApiController extends Controller
                     $saleTotalsBySaleId[$saleId] += $overrideAmount;
                 }
 
-                foreach ($saleTotalsBySaleId as $saleId => $saleAmount) {
-                    Sale::where('company_id', $companyId)
-                        ->where('id', $saleId)
-                        ->decrement('net_total', $saleAmount);
-                }
             }
 
             if ($approvalItems->isNotEmpty()) {
@@ -2212,35 +2516,34 @@ class SaleReturnApiController extends Controller
 
             $return->update([
                 'return_total' => $total,
-                'refund_paid_amount' => (float) ($request->input('refund_paid_amount', 0) > 0
-                    ? $request->input('refund_paid_amount', 0)
-                    : $total),
+                'refund_paid_amount' => (float) $request->input('refund_paid_amount', 0),
             ]);
 
             if ($saleItems->isNotEmpty()) {
-                $saleTotalsBySaleId = [];
-                foreach ($saleItems as $saleItem) {
-                    $saleId = (int) $saleItem->sale_id;
-                    if (!isset($saleTotalsBySaleId[$saleId])) {
-                        $saleTotalsBySaleId[$saleId] = 0;
-                    }
-                    $rowKey = 'sale_' . (int) $saleItem->id;
-                    $saleTotalsBySaleId[$saleId] += isset($payloadMap[$rowKey]['total_amount'])
-                        ? (float) $payloadMap[$rowKey]['total_amount']
-                        : (float) ($saleItem->total_amount ?? 0);
-                }
-
                 $totalSaleReturnAmount = array_sum($saleTotalsBySaleId);
                 $refundPaid = (float) ($return->refund_paid_amount ?? 0);
+                $refundPaidForSales = (float) ($return->return_total ?? 0) > 0
+                    ? $refundPaid * ($totalSaleReturnAmount / (float) $return->return_total)
+                    : 0;
 
                 foreach ($saleTotalsBySaleId as $saleId => $saleAmount) {
                     $share = $totalSaleReturnAmount > 0
-                        ? ($refundPaid * ($saleAmount / $totalSaleReturnAmount))
+                        ? ($refundPaidForSales * ($saleAmount / $totalSaleReturnAmount))
                         : 0;
 
-                    Sale::where('company_id', $companyId)
+                    $sale = Sale::where('company_id', $companyId)
                         ->where('id', $saleId)
-                        ->increment('paid_amount', $share);
+                        ->lockForUpdate()
+                        ->firstOrFail();
+                    if ($share > 0) {
+                        $sale->increment('paid_amount', $share);
+                        $sale->refresh();
+                    }
+                    app(\App\Services\SaleSettlement::class)->syncAfterReturns(
+                        $sale,
+                        (int) $return->id,
+                        (int) $request->user()->id
+                    );
                 }
             }
 

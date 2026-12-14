@@ -161,6 +161,7 @@ class ReportApiController extends Controller
                 return [
                     'item_id' => (int) $row->item_id,
                     'item_name' => $row->item_name,
+                    'carat' => $row->carat !== null ? (float) $row->carat : null,
                     'stock_type' => $row->stock_type,
                     'stock_type_name' => $row->stock_type_name,
                     'customer_id' => $row->customer_id ? (int) $row->customer_id : null,
@@ -170,6 +171,7 @@ class ReportApiController extends Controller
                     'without_image' => max(0, (int)$row->qty_pcs - (int)$row->with_image),
                     'gross_weight' => (float) ($row->gross_weight ?? 0),
                     'less_weight' => (float) ($row->less_weight ?? 0),
+                    'other_weight' => (float) ($row->other_weight ?? $row->less_weight ?? 0),
                     'net_weight' => (float) ($row->net_weight ?? 0),
                     'fine_weight' => (float) ($row->fine_weight ?? 0),
                     'labour_amount' => (float) ($row->labour_amount ?? 0),
@@ -959,6 +961,7 @@ class ReportApiController extends Controller
             $slug = (string) Company::whereKey($companyId)->value('slug');
             $hasApprovalItemsetId = Schema::hasColumn('approval_items', 'itemset_id');
             $hasSaleReturnItemsetId = Schema::hasColumn('sale_return_items', 'itemset_id');
+            $hasSaleReturnApprovalItemId = Schema::hasColumn('sale_return_items', 'approval_item_id');
 
             $approvalHistory = DB::table('approval_items as ai')
                 ->join('approval_headers as ah', 'ah.id', '=', 'ai.approval_id')
@@ -975,14 +978,18 @@ class ReportApiController extends Controller
                 })
                 ->orderBy('ah.approval_date')
                 ->orderBy('ah.id')
-                ->get(['ai.id as approval_item_id', 'ah.id', 'ah.approval_no', 'ah.approval_date', 'ai.status'])
+                ->get(['ai.id as approval_item_id', 'ah.id', 'ah.approval_no', 'ah.approval_date', 'ah.created_at', 'ai.status'])
                 ->map(function ($r) {
                     $status = (string) ($r->status ?? '');
+                    $date = $r->created_at
+                        ? Carbon::parse($r->created_at)->format('d-m-Y h:i A')
+                        : ($r->approval_date ? Carbon::parse($r->approval_date)->format('d-m-Y') : '-');
                     return [
                         'id' => (int) $r->id,
                         'approval_item_id' => (int) $r->approval_item_id,
-                        'label' => $r->approval_no . ' (' . ( $r->approval_date ? Carbon::parse($r->approval_date)->format('d-m-Y') : '-') . ')' . ($status !== '' ? ' [' . $status . ']' : ''),
+                        'label' => $r->approval_no . ' (' . $date . ')' . ($status !== '' ? ' [' . $status . ']' : ''),
                         'status' => $status,
+                        'event_at' => $r->created_at ?: $r->approval_date,
                     ];
                 })
                 ->values();
@@ -993,7 +1000,8 @@ class ReportApiController extends Controller
                 ->values()
                 ->all();
 
-            $saleHistory = DB::table('sale_items as si')
+            $hasSaleApprovalItemId = Schema::hasColumn('sale_items', 'approval_item_id');
+            $saleRows = DB::table('sale_items as si')
                 ->join('sales as s', 's.id', '=', 'si.sale_id')
                 ->where('s.company_id', $companyId)
                 ->where(function ($q) use ($set, $approvalItemIds) {
@@ -1004,53 +1012,107 @@ class ReportApiController extends Controller
                 })
                 ->orderBy('s.sale_date')
                 ->orderBy('s.id')
-                ->get(['s.id', 's.voucher_no', 's.sale_date'])
+                ->get(array_filter(['s.id as sale_id', 's.voucher_no', 's.sale_date', 's.created_at', $hasSaleApprovalItemId ? 'si.approval_item_id' : null]));
+
+            $saleHistory = $saleRows
+                ->filter(fn ($r) => !$hasSaleApprovalItemId || empty($r->approval_item_id))
+                ->unique('sale_id')
                 ->map(function ($r) {
+                    $date = $r->created_at
+                        ? Carbon::parse($r->created_at)->format('d-m-Y h:i A')
+                        : ($r->sale_date ? Carbon::parse($r->sale_date)->format('d-m-Y') : '-');
                     return [
-                        'id' => (int) $r->id,
-                        'label' => $r->voucher_no . ' (' . ( $r->sale_date ? Carbon::parse($r->sale_date)->format('d-m-Y') : '-') . ')',
+                        'id' => (int) $r->sale_id,
+                        'label' => $r->voucher_no . ' (' . $date . ')',
+                        'event_at' => $r->created_at ?: $r->sale_date,
                     ];
                 })
                 ->values();
 
-            $returnHistory = DB::table('sale_return_items as sri')
+            $approvalSaleHistory = $hasSaleApprovalItemId
+                ? $saleRows->filter(fn ($r) => !empty($r->approval_item_id))->unique('sale_id')->map(function ($r) {
+                    $date = $r->created_at
+                        ? Carbon::parse($r->created_at)->format('d-m-Y h:i A')
+                        : ($r->sale_date ? Carbon::parse($r->sale_date)->format('d-m-Y') : '-');
+                    return ['id' => (int) $r->sale_id, 'label' => $r->voucher_no . ' (' . $date . ')', 'event_at' => $r->created_at ?: $r->sale_date];
+                })->values()
+                : collect();
+
+            $returnRows = DB::table('sale_return_items as sri')
                 ->join('sale_returns as sr', 'sr.id', '=', 'sri.sale_return_id')
                 ->leftJoin('sale_items as si', 'si.id', '=', 'sri.sale_item_id')
                 ->where('sr.company_id', $companyId)
-                ->where(function ($q) use ($set, $hasSaleReturnItemsetId) {
+                ->where(function ($q) use ($set, $hasSaleReturnItemsetId, $hasSaleReturnApprovalItemId, $approvalItemIds) {
                     if ($hasSaleReturnItemsetId) {
                         $q->where('sri.itemset_id', $set->id);
                     } else {
                         $q->whereRaw('1 = 0');
                     }
                     $q->orWhere('si.itemset_id', $set->id);
+                    if ($hasSaleReturnApprovalItemId && !empty($approvalItemIds)) {
+                        $q->orWhereIn('sri.approval_item_id', $approvalItemIds);
+                    }
                 })
                 ->orderBy('sr.return_date')
                 ->orderBy('sr.id')
-                ->get(['sr.id', 'sr.return_voucher_no', 'sr.return_date'])
+                ->get(['sr.id as return_id', 'sr.return_voucher_no', 'sr.return_date', 'sr.created_at', 'sr.source_type', 'sr.sale_id', 'sri.sale_item_id', 'sri.approval_item_id'])
+                ->unique(fn ($r) => $r->return_id . ':' . ($r->sale_item_id ?: 'a' . $r->approval_item_id));
+
+            $approvalReturnHistory = $returnRows
+                ->filter(fn ($r) => !empty($r->approval_item_id) || strtolower((string) $r->source_type) === 'approval')
+                ->unique('return_id')
                 ->map(function ($r) {
+                    $date = $r->created_at
+                        ? Carbon::parse($r->created_at)->format('d-m-Y h:i A')
+                        : ($r->return_date ? Carbon::parse($r->return_date)->format('d-m-Y') : '-');
                     return [
-                        'id' => (int) $r->id,
-                        'label' => $r->return_voucher_no . ' (' . ( $r->return_date ? Carbon::parse($r->return_date)->format('d-m-Y') : '-') . ')',
+                        'id' => (int) $r->return_id,
+                        'label' => $r->return_voucher_no . ' (' . $date . ')',
+                        'event_at' => $r->created_at ?: $r->return_date,
                     ];
                 })
                 ->values();
 
+            $saleReturnHistory = $returnRows
+                ->filter(fn ($r) => !empty($r->sale_item_id)
+                    || strtolower((string) $r->source_type) === 'sale'
+                    || ($r->source_type === null && empty($r->approval_item_id) && !empty($r->sale_id)))
+                ->unique('return_id')
+                ->map(function ($r) {
+                    $date = $r->created_at
+                        ? Carbon::parse($r->created_at)->format('d-m-Y h:i A')
+                        : ($r->return_date ? Carbon::parse($r->return_date)->format('d-m-Y') : '-');
+                    return ['id' => (int) $r->return_id, 'label' => $r->return_voucher_no . ' (' . $date . ')', 'event_at' => $r->created_at ?: $r->return_date];
+                })
+                ->values();
+
+            $processEvents = collect();
+            foreach ($approvalHistory as $event) {
+                $processEvents->push(['label' => 'Approval issued · '.preg_replace('/ \[.*$/', '', $event['label']), 'status' => 'approval', 'event_at' => $event['event_at'] ?? null, 'priority' => 1]);
+            }
+            foreach ($approvalSaleHistory as $event) {
+                $processEvents->push(['label' => 'Sold from approval · '.$event['label'], 'status' => 'sold', 'event_at' => $event['event_at'] ?? null, 'priority' => 2]);
+            }
+            foreach ($approvalReturnHistory as $event) {
+                $processEvents->push(['label' => 'Approval returned · '.$event['label'], 'status' => 'in_stock', 'event_at' => $event['event_at'] ?? null, 'priority' => 4]);
+            }
+            foreach ($saleHistory as $event) {
+                $processEvents->push(['label' => 'Sale · '.$event['label'], 'status' => 'sold', 'event_at' => $event['event_at'] ?? null, 'priority' => 2]);
+            }
+            foreach ($saleReturnHistory as $event) {
+                $processEvents->push(['label' => 'Sale returned · '.$event['label'], 'status' => 'in_stock', 'event_at' => $event['event_at'] ?? null, 'priority' => 4]);
+            }
+            $latestProcess = $processEvents
+                ->filter(fn ($event) => !empty($event['event_at']))
+                ->sortBy(fn ($event) => Carbon::parse($event['event_at'])->timestamp * 10 + (int) $event['priority'])
+                ->last();
+
             $hasPendingApproval = $approvalHistory
                 ->contains(fn($row) => strtolower((string) ($row['status'] ?? '')) === 'pending');
 
-            $currentStatus = 'in_stock';
-            if ($returnHistory->isNotEmpty()) {
-                $currentStatus = 'returned';
-            } elseif ($saleHistory->isNotEmpty()) {
-                $currentStatus = 'sold';
-            } elseif ($hasPendingApproval) {
-                $currentStatus = 'approval';
-            } elseif ((int) ($set->is_sold ?? 0) === 1) {
-                $currentStatus = 'sold';
-            } elseif ($approvalHistory->isNotEmpty()) {
-                $currentStatus = 'approval';
-            }
+            $currentStatus = $latestProcess['status'] ?? ((int) ($set->is_sold ?? 0) === 1 ? 'sold' : ($hasPendingApproval || $approvalHistory->isNotEmpty() ? 'approval' : 'in_stock'));
+            $lastProcess = $latestProcess['label'] ?? 'Label created';
+            $lastProcessAt = $latestProcess['event_at'] ?? $set->created_at;
 
             $buildUrl = function (string $type, int $id) use ($slug): ?string {
                 if ($slug === '' || $id <= 0) {
@@ -1088,10 +1150,20 @@ class ReportApiController extends Controller
                 'api_url' => $buildApiUrl('sale', (int) ($h['id'] ?? 0)),
                 'type' => 'sale',
             ]))->values();
-            $returnHistory = $returnHistory->map(fn($h) => array_merge($h, [
+            $approvalSaleHistory = $approvalSaleHistory->map(fn($h) => array_merge($h, [
+                'url' => $buildUrl('sale', (int) ($h['id'] ?? 0)),
+                'api_url' => $buildApiUrl('sale', (int) ($h['id'] ?? 0)),
+                'type' => 'approval_sale',
+            ]))->values();
+            $approvalReturnHistory = $approvalReturnHistory->map(fn($h) => array_merge($h, [
                 'url' => $buildUrl('return', (int) ($h['id'] ?? 0)),
                 'api_url' => $buildApiUrl('return', (int) ($h['id'] ?? 0)),
-                'type' => 'return',
+                'type' => 'approval_return',
+            ]))->values();
+            $saleReturnHistory = $saleReturnHistory->map(fn($h) => array_merge($h, [
+                'url' => $buildUrl('return', (int) ($h['id'] ?? 0)),
+                'api_url' => $buildApiUrl('return', (int) ($h['id'] ?? 0)),
+                'type' => 'sale_return',
             ]))->values();
 
             return [
@@ -1108,8 +1180,13 @@ class ReportApiController extends Controller
                 'label_created_at_fmt' => $set->created_at ? Carbon::parse($set->created_at)->format('d-m-Y h:i A') : '-',
                 'label_printed_at_fmt' => $set->printed_at ? Carbon::parse($set->printed_at)->format('d-m-Y h:i A') : '-',
                 'approval_history' => $approvalHistory,
+                'approval_sale_history' => $approvalSaleHistory,
+                'approval_return_history' => $approvalReturnHistory,
                 'sale_history' => $saleHistory,
-                'return_history' => $returnHistory,
+                'sale_return_history' => $saleReturnHistory,
+                'last_process' => $lastProcess,
+                'last_process_at' => $lastProcessAt ? Carbon::parse($lastProcessAt)->format('Y-m-d H:i:s') : null,
+                'last_process_at_fmt' => $lastProcessAt ? Carbon::parse($lastProcessAt)->format('d-m-Y h:i A') : '-',
                 'current_status' => $currentStatus,
             ];
         })->values();
@@ -1979,6 +2056,45 @@ class ReportApiController extends Controller
             ])
             ->groupBy('cavi.product_id', 'items.item_name', 'cavi.item_name', 'cav.customer_id', 'customers.name');
 
+        $directJobworkReceivedStock = DB::table('jobwork_receive_items as jri')
+            ->join('jobwork_receives as jr', 'jr.id', '=', 'jri.jobwork_receive_id')
+            ->join('items', 'items.id', '=', 'jri.item_id')
+            ->leftJoin('job_workers as receipt_worker', function ($join) {
+                $join->on('receipt_worker.id', '=', 'jr.job_worker_id')->on('receipt_worker.company_id', '=', 'jr.company_id');
+            })
+            ->leftJoin('customers', function ($join) {
+                $join->on('customers.id', '=', DB::raw('COALESCE(jr.customer_id, receipt_worker.person_id)'))->on('customers.company_id', '=', 'jr.company_id');
+            })
+            ->leftJoinSub(app(\App\Services\JobworkRawStock::class)->consumption((int) $companyId)->whereNull('a.voucher_item_id'), 'raw_direct_used', 'raw_direct_used.direct_receive_item_id', '=', 'jri.id')
+            ->where('jr.company_id', $companyId)
+            ->where(function ($query) {
+                $query->where(function ($direct) {
+                    $direct->where('jr.receive_type', 'direct')->whereNull('jr.jobwork_issue_id');
+                })->orWhere(function ($linked) {
+                    $linked->whereNotNull('jr.jobwork_issue_id')
+                        ->whereRaw("COALESCE(LOWER(items.jobwork_item_type), '') <> 'raw'");
+                });
+            })
+            ->when($request->filled('item_id'), fn ($q) => $q->where('jri.item_id', (int) $request->item_id))
+            ->when($request->filled('customer_id'), fn ($q) => $q->whereRaw('COALESCE(jr.customer_id, receipt_worker.person_id) = ?', [(int) $request->customer_id]))
+            ->select([
+                'jri.item_id',
+                'items.item_name',
+                DB::raw("'customer_received' as stock_type"),
+                DB::raw("'Jobwork Receive' as stock_type_name"),
+                DB::raw('COALESCE(jr.customer_id, receipt_worker.person_id) as customer_id'),
+                DB::raw("COALESCE(customers.name, receipt_worker.name, '-') as customer_name"),
+                DB::raw('SUM(CASE WHEN COALESCE(jri.receive_net_wt,0) - COALESCE(raw_direct_used.used_net,0) <= 0.0005 THEN 0 WHEN COALESCE(jri.receive_qty_pcs, 0) > 0 THEN jri.receive_qty_pcs ELSE 1 END) as qty_pcs'),
+                DB::raw('SUM(COALESCE(jri.receive_gross_wt, 0) * CASE WHEN COALESCE(jri.receive_net_wt,0) > 0 THEN GREATEST(jri.receive_net_wt - COALESCE(raw_direct_used.used_net,0),0) / jri.receive_net_wt ELSE 1 END) as gross_weight'),
+                DB::raw('SUM(COALESCE(jri.other_wt, 0) * CASE WHEN COALESCE(jri.receive_net_wt,0) > 0 THEN GREATEST(jri.receive_net_wt - COALESCE(raw_direct_used.used_net,0),0) / jri.receive_net_wt ELSE 1 END) as less_weight'),
+                DB::raw('SUM(GREATEST(COALESCE(jri.receive_net_wt, 0) - COALESCE(raw_direct_used.used_net,0),0)) as net_weight'),
+                DB::raw('SUM(COALESCE(jri.receive_fine_wt, 0) * CASE WHEN COALESCE(jri.receive_net_wt,0) > 0 THEN GREATEST(jri.receive_net_wt - COALESCE(raw_direct_used.used_net,0),0) / jri.receive_net_wt ELSE 1 END) as fine_weight'),
+                DB::raw('SUM(COALESCE(jri.labour_amount, 0) * CASE WHEN COALESCE(jri.receive_net_wt,0) > 0 THEN GREATEST(jri.receive_net_wt - COALESCE(raw_direct_used.used_net,0),0) / jri.receive_net_wt ELSE 1 END) as labour_amount'),
+                DB::raw('SUM(COALESCE(jri.other_amt, 0) * CASE WHEN COALESCE(jri.receive_net_wt,0) > 0 THEN GREATEST(jri.receive_net_wt - COALESCE(raw_direct_used.used_net,0),0) / jri.receive_net_wt ELSE 1 END) as other_amount'),
+                DB::raw('MAX(jr.created_at) as created_at'),
+            ])
+            ->groupBy('jr.company_id', 'jri.item_id', 'items.item_name', 'jr.customer_id', 'customers.name', 'receipt_worker.person_id', 'receipt_worker.name');
+
         $castingSortingStock = DB::table('casting_sorting_items as csi')
             ->join('items', 'items.id', '=', 'csi.item_id')
             ->where('csi.company_id', $companyId)
@@ -2011,10 +2127,55 @@ class ReportApiController extends Controller
             ])
             ->groupBy('csi.item_id', 'items.item_name', 'csi.stock_type');
 
+        // Item opening balances are stock too. The web report includes them;
+        // keep the mobile/API report in sync so items created with an opening
+        // balance appear immediately in Stock Position.
+        $openingStock = DB::table('items')
+            ->where('company_id', $companyId)
+            ->where('opening_balance_weight', '>', 0)
+            ->when($request->filled('item_id'), fn ($q) => $q->where('id', (int) $request->item_id))
+            ->when($request->filled('customer_id'), fn ($q) => $q->whereRaw('1 = 0'))
+            ->selectRaw("id as item_id, item_name, 'raw_material' as stock_type, 'Item Opening Balance' as stock_type_name,
+                NULL as customer_id, '-' as customer_name, 0 as qty_pcs,
+                CASE WHEN opening_balance_side = 'cr' THEN opening_balance_weight ELSE -opening_balance_weight END as gross_weight,
+                0 as less_weight,
+                CASE WHEN opening_balance_side = 'cr' THEN opening_balance_weight ELSE -opening_balance_weight END as net_weight,
+                0 as fine_weight, 0 as labour_amount, 0 as other_amount, updated_at as created_at");
+
+        $castingOtherMetalConsumption = DB::table('casting_metal_issue_items as cmii')
+            ->join('vacuum_vouchers as vv', function ($join) {
+                $join->on('vv.id', '=', 'cmii.vacuum_voucher_id')->on('vv.company_id', '=', 'cmii.company_id');
+            })
+            ->join('items as item', function ($join) {
+                $join->on('item.id', '=', 'cmii.other_metal_item_id')->on('item.company_id', '=', 'cmii.company_id');
+            })
+            ->where('cmii.company_id', $companyId)
+            ->whereNotNull('cmii.other_metal_item_id')
+            ->where('cmii.other_metal', '>', 0)
+            ->when($request->filled('item_id'), fn ($query) => $query->where('cmii.other_metal_item_id', (int) $request->item_id))
+            ->when($request->filled('customer_id'), fn ($query) => $query->whereRaw('1 = 0'))
+            ->select([
+                'cmii.other_metal_item_id as item_id',
+                'item.item_name',
+                DB::raw("'customer_received' as stock_type"),
+                DB::raw("'Casting Metal Issue (O/M)' as stock_type_name"),
+                DB::raw('NULL as customer_id'),
+                DB::raw('NULL as customer_name'),
+                DB::raw('0 as qty_pcs'),
+                DB::raw('-SUM(COALESCE(cmii.other_metal, 0)) as gross_weight'),
+                DB::raw('0 as less_weight'),
+                DB::raw('-SUM(COALESCE(cmii.other_metal, 0)) as net_weight'),
+                DB::raw('-SUM(COALESCE(cmii.other_metal, 0)) as fine_weight'),
+                DB::raw('0 as labour_amount'),
+                DB::raw('0 as other_amount'),
+                DB::raw('NULL as created_at'),
+            ])
+            ->groupBy('cmii.company_id', 'cmii.other_metal_item_id', 'item.item_name');
+
         $search = trim((string) ($request->input('search') ?: $request->input('search_text') ?: $request->input('party_name', '')));
 
         $grouped = DB::query()
-            ->fromSub($labelStock->unionAll($customerReceivedStock)->unionAll($castingSortingStock)->unionAll(
+            ->fromSub($labelStock->unionAll($customerReceivedStock)->unionAll($directJobworkReceivedStock)->unionAll($castingSortingStock)->unionAll($castingOtherMetalConsumption)->unionAll($openingStock)->unionAll(
                 app(\App\Services\JobworkRawStock::class)->debtReport((int) $companyId, true)
                     ->when($request->filled('item_id'), fn($q) => $q->where('debt.item_id', (int) $request->item_id))
                     ->when($request->filled('customer_id'), fn($q) => $q->whereRaw('1 = 0'))
@@ -2045,7 +2206,18 @@ class ReportApiController extends Controller
                 });
             })
             ->groupBy('stock_rows.item_id', 'stock_rows.item_name', 'stock_rows.stock_type', 'stock_rows.stock_type_name', 'stock_rows.customer_id', 'stock_rows.customer_name');
-        return DB::query()->fromSub($grouped, 'stock_group')->select('stock_group.*')
+        $request->validate(['carat' => 'nullable|numeric|min:0|max:999999.99']);
+
+        return DB::query()->fromSub($grouped, 'stock_group')
+            ->leftJoin('items as stock_item', function ($join) {
+                $join->on('stock_item.id', '=', 'stock_group.item_id');
+            })
+            ->when($request->filled('carat'), fn ($query) => $query->whereRaw(
+                'COALESCE(NULLIF(stock_item.outward_carat, 0), NULLIF(stock_item.inward_carat, 0)) = ?',
+                [(float) $request->input('carat')]
+            ))
+            ->select('stock_group.*')
+            ->selectRaw('COALESCE(NULLIF(stock_item.outward_carat, 0), NULLIF(stock_item.inward_carat, 0)) as carat')
             ->selectRaw("CASE WHEN stock_type = 'finished_item' THEN (SELECT COALESCE(SUM(GREATEST(COALESCE(img.available_quantity, CASE WHEN img.is_sold = 1 THEN 0 ELSE COALESCE(img.quantity, 1) END), 0)), 0) FROM item_sets img WHERE img.company_id = ? AND img.item_id = stock_group.item_id AND img.is_final = 1 AND img.is_sold = 0 AND COALESCE(NULLIF(img.supplier_person, ''), '-') = stock_group.customer_name AND NULLIF(TRIM(img.image_path), '') IS NOT NULL) ELSE 0 END as with_image", [$companyId]);
     }
 

@@ -14,8 +14,9 @@
             <h4 class="card-title">Jobwork Receive Voucher List</h4>
             <div class="d-flex flex-wrap gap-2">
                 
-                <a href="{{ route('company.jobwork-receive.create', $company->slug) }}" class="btn btn-primary">
-                    + Receive Jobwork
+                <a href="{{ route('company.jobwork-receive.direct.create', $company->slug) }}" class="btn btn-primary">+ Jobwork Receive</a>
+                <a href="{{ route('company.jobwork-receive.create', $company->slug) }}" class="btn btn-info">
+                    Receive against Issue
                 </a>
             </div>
         </div>
@@ -55,7 +56,7 @@
                         <option value="pending">Pending</option>
                         <option value="partial">Partial</option>
                         <option value="completed">Completed</option>
-                        <option value="direct">Direct</option>
+                        <option value="direct">Received without issue</option>
                     </select>
                 </div>
                 <div class="filter-action-col d-grid">

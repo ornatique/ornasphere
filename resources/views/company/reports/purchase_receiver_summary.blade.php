@@ -76,6 +76,23 @@
 </div>
 @endsection
 
+@push('styles')
+<style>
+    .purchase-receiver-summary-scroll {
+        width: 100%;
+        overflow-x: auto;
+        overflow-y: hidden;
+        -webkit-overflow-scrolling: touch;
+    }
+
+    #purchaseReceiverSummaryTable {
+        width: 100% !important;
+        min-width: 1500px;
+        max-width: none;
+    }
+</style>
+@endpush
+
 @push('scripts')
 <script>
 $(function () {
@@ -95,6 +112,10 @@ $(function () {
     const table = $('#purchaseReceiverSummaryTable').DataTable({
         processing: true,
         serverSide: true,
+        // Keep the total footer inside the scrolling table; DataTables scrollX puts its
+        // horizontal scrollbar between the body and footer.
+        scrollX: false,
+        dom: '<"row mb-2"<"col-sm-6"l><"col-sm-6"f>>r<"purchase-receiver-summary-scroll"t><"row mt-2"<"col-sm-5"i><"col-sm-7"p>>',
         order: [[2, 'desc']],
         ajax: {
             url: "{{ route('company.reports.purchase-receiver-summary.index', $company->slug) }}",

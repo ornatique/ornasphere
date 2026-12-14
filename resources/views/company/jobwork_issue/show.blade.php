@@ -16,6 +16,9 @@
         <div class="card-body">
             <div class="row mb-3">
                 <div class="col-md-3"><strong>Voucher No:</strong> {{ $row->voucher_no }}</div>
+                @if($row->source_receive_id)
+                <div class="col-md-3"><strong>Source Receive:</strong> {{ $row->sourceReceive?->receive_no ?? '-' }}</div>
+                @endif
                 <div class="col-md-3"><strong>Voucher Date:</strong> {{ optional($row->jobwork_date)->format('d-m-Y') }}</div>
                 <div class="col-md-3"><strong>Jobworker:</strong> {{ $row->jobWorker?->name ?? '-' }}</div>
                 <div class="col-md-3"><strong>Production Step:</strong> {{ $row->productionStep?->name ?? '-' }}</div>

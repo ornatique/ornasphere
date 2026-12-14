@@ -133,7 +133,7 @@
                         <option value="">All Customers</option>
                         @foreach($customers as $customer)
                         <option value="{{ $customer->id }}" data-pdf-customer-id="{{ \Illuminate\Support\Facades\Crypt::encryptString((string) $customer->id) }}">
-                            {{ $customer->name }}
+                            {{ $customer->name }} — {{ $customer->categoryPerson->category_name ?? 'Customer' }}
                         </option>
                         @endforeach
                     </select>

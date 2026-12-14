@@ -36,8 +36,12 @@
                             <th>Label Created</th>
                             <th>Label Printed</th>
                             <th>Approval History</th>
+                            <th>Approval Sale History</th>
+                            <th>Approval Return History</th>
                             <th>Sale History</th>
-                            <th>Return History</th>
+                            <th>Sale Return History</th>
+                            <th>Last Process</th>
+                            <th>Last Process At</th>
                             <th>Status</th>
                         <th>Branch</th></tr>
                     </thead>
@@ -79,6 +83,50 @@
     .barcode-history-table-wrap {
         position: relative;
         min-height: 180px;
+        overflow: visible;
+    }
+
+    #barcodeHistoryTable_wrapper .dataTables_scrollBody {
+        overflow-x: auto !important;
+        overflow-y: hidden !important;
+        -webkit-overflow-scrolling: touch;
+    }
+
+    #barcodeHistoryTable {
+        min-width: 1900px;
+        width: 100%;
+        table-layout: auto;
+    }
+
+    #barcodeHistoryTable th,
+    #barcodeHistoryTable td {
+        white-space: nowrap;
+    }
+
+    #barcodeHistoryTable td {
+        vertical-align: middle;
+    }
+
+    .barcode-history-links {
+        display: inline-flex;
+        align-items: center;
+        gap: 10px;
+        width: max-content;
+        max-width: none;
+        overflow: visible;
+        white-space: nowrap;
+    }
+
+    .barcode-history-link-item,
+    .barcode-history-link-item a {
+        flex: 0 0 auto;
+        white-space: nowrap;
+    }
+
+    .barcode-history-link-item + .barcode-history-link-item::before {
+        content: "·";
+        margin-right: 10px;
+        color: #aab0c8;
     }
 
     .barcode-history-loader {
@@ -134,6 +182,8 @@ $(function () {
     const table = $('#barcodeHistoryTable').DataTable({
         processing: true,
         serverSide: true,
+        scrollX: true,
+        scrollCollapse: false,
         language: {
             processing: 'Loading barcode history...'
         },
@@ -150,8 +200,12 @@ $(function () {
             { data: 'label_created_at_fmt', orderable: false, searchable: false },
             { data: 'label_printed_at_fmt', orderable: false, searchable: false },
             { data: 'approval_history_html', orderable: false, searchable: false },
+            { data: 'approval_sale_history_html', orderable: false, searchable: false },
+            { data: 'approval_return_history_html', orderable: false, searchable: false },
             { data: 'sale_history_html', orderable: false, searchable: false },
-            { data: 'return_history_html', orderable: false, searchable: false },
+            { data: 'sale_return_history_html', orderable: false, searchable: false },
+            { data: 'last_process', orderable: false, searchable: false },
+            { data: 'last_process_at_fmt', orderable: false, searchable: false },
             { data: 'current_status', orderable: false, searchable: false },
             { data: 'branch_name', orderable: false, searchable: false, defaultContent: '' },
         ]

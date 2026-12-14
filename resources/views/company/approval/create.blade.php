@@ -10,11 +10,11 @@
         <div class="card-body">
             <div class="row mb-3">
                 <div class="col-md-4">
-                    <label>Customer</label>
+                    <label>Customer / Worker / Supplier / Bullion</label>
                     <select id="customer_id" class="form-select">
-                        <option value="">Select Customer</option>
+                        <option value="">Select a person</option>
                         @foreach($customers as $c)
-                        <option value="{{ $c->id }}" {{ (!empty($approval) && (int) $approval->customer_id === (int) $c->id) ? 'selected' : '' }}>{{ $c->name }}</option>
+                        <option value="{{ $c->id }}" {{ (!empty($approval) && (int) $approval->customer_id === (int) $c->id) ? 'selected' : '' }}>{{ $c->name }} — {{ $c->categoryPerson->category_name ?? 'Customer' }}</option>
                         @endforeach
                     </select>
                 </div>

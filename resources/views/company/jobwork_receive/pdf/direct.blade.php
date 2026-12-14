@@ -2,7 +2,7 @@
 <html>
 <head>
     <meta charset="utf-8">
-    <title>Direct Jobwork Receive {{ $receive->receive_no }}</title>
+    <title>Jobwork Receive {{ $receive->receive_no }}</title>
     <style>
         @page { size: A4 portrait; margin: 7mm; }
         body { font-family: DejaVu Sans, sans-serif; font-size: 7.5px; color: #111; margin: 0; }
@@ -32,7 +32,7 @@
     $grandTotal = 0;
 @endphp
 <h2>{{ $company->name }}</h2>
-<div class="sub">Direct Jobwork Receive</div>
+<div class="sub">Jobwork Receive</div>
 
 <table class="meta">
     <tr>
@@ -40,7 +40,8 @@
         <td><strong>Date & Time:</strong> {{ optional($receive->receive_date)->format('d-m-Y') ?? '-' }} / {{ optional($receive->created_at)->format('h:i A') ?? '-' }}</td>
     </tr>
     <tr>
-        <td colspan="2"><strong>Customer:</strong> {{ $receive->customer?->name ?? $receive->jobWorker?->name ?? '-' }}</td>
+        <td><strong>Customer:</strong> {{ $receive->customer?->name ?? $receive->jobWorker?->name ?? '-' }}</td>
+        <td><strong>Production Step:</strong> {{ $receive->productionStep?->name ?? 'Not applicable' }}</td>
     </tr>
 </table>
 

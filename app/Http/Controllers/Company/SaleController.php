@@ -56,8 +56,7 @@ class SaleController extends Controller
                 ->withSum('saleItems as sum_metal_amount', 'metal_amount')
                 ->withSum('saleItems as sum_labour_amount', 'labour_amount')
                 ->withSum('saleItems as sum_other_amount', 'other_amount')
-                ->whereIn('company_id', $companies->keys())
-                ->whereHas('customer', fn($customer) => $customer->saleParties());
+                ->whereIn('company_id', $companies->keys());
 
             if ($request->filled('customer_id')) {
                 $query->where('customer_id', (int) $request->customer_id);
@@ -181,9 +180,8 @@ class SaleController extends Controller
         }
 
         // ✅ NORMAL VIEW
-        $customers = Customer::whereIn('company_id', $companies->keys())
+        $customers = Customer::with('categoryPerson')->whereIn('company_id', $companies->keys())
             ->where('is_active', 1)
-            ->saleParties()
             ->orderBy('name')
             ->get();
 
@@ -220,7 +218,6 @@ class SaleController extends Controller
             ->withSum('saleItems as sum_labour_amount', 'labour_amount')
             ->withSum('saleItems as sum_other_amount', 'other_amount')
             ->where('company_id', $companyId)
-            ->whereHas('customer', fn($customer) => $customer->saleParties())
             ->whereBetween('sale_date', [
                 Carbon::parse($fromDate)->startOfDay(),
                 Carbon::parse($toDate)->endOfDay(),
@@ -378,9 +375,8 @@ class SaleController extends Controller
         // Get company using slug
         $company = Company::where('slug', $slug)->firstOrFail();
 
-        $customers = Customer::where('company_id', $company->id)
+        $customers = Customer::with('categoryPerson')->where('company_id', $company->id)
             ->where('is_active', 1)
-            ->saleParties()
             ->get();
 
         $itemsets = ItemSet::with('item')
@@ -409,9 +405,8 @@ class SaleController extends Controller
             ->where('company_id', $company->id)
             ->findOrFail((int) $saleId);
 
-        $customers = Customer::where('company_id', $company->id)
+        $customers = Customer::with('categoryPerson')->where('company_id', $company->id)
             ->where('is_active', 1)
-            ->saleParties()
             ->get();
 
         $itemsets = ItemSet::with('item')
@@ -572,7 +567,8 @@ class SaleController extends Controller
                     ->orWhere('HUID', 'like', '%' . $search . '%')
                     ->orWhere('barcode', 'like', '%' . $search . '%')
                     ->orWhereHas('item', function ($q2) use ($search) {
-                        $q2->where('item_name', 'like', '%' . $search . '%');
+                        $q2->where('item_name', 'like', '%' . $search . '%')
+                            ->orWhere('item_code', 'like', '%' . $search . '%');
                     });
             })
             ->orderByDesc('id')
@@ -992,7 +988,6 @@ class SaleController extends Controller
 
             $customerExists = Customer::where('company_id', $company->id)
                 ->where('id', (int) $request->customer_id)
-                ->saleParties()
                 ->exists();
 
             if (!$customerExists) {
@@ -1212,7 +1207,6 @@ class SaleController extends Controller
 
             $customerExists = Customer::where('company_id', $company->id)
                 ->where('id', (int) $request->customer_id)
-                ->saleParties()
                 ->exists();
             if (!$customerExists) {
                 throw new \Exception('Invalid customer for this company.');
@@ -1545,6 +1539,56 @@ class SaleController extends Controller
         }
     }
 
+    /** Return only quantities that have not already been recorded on a return voucher. */
+    private function saleItemsAfterReturns(Sale $sale)
+    {
+        $items = $sale->relationLoaded('saleItems')
+            ? $sale->saleItems
+            : $sale->saleItems()->with(['itemset.item', 'product'])->get();
+
+        if ($items->isEmpty()) {
+            return $items;
+        }
+
+        $returnedByItem = DB::table('sale_return_items as return_items')
+            ->join('sale_returns as returns', 'returns.id', '=', 'return_items.sale_return_id')
+            ->where('returns.company_id', (int) $sale->company_id)
+            ->whereIn('return_items.sale_item_id', $items->pluck('id'))
+            ->groupBy('return_items.sale_item_id')
+            ->selectRaw('return_items.sale_item_id, SUM(COALESCE(return_items.qty, 1)) as returned_qty, SUM(COALESCE(return_items.return_amount, 0)) as returned_amount')
+            ->get()
+            ->keyBy('sale_item_id');
+
+        return $items->map(function ($item) use ($returnedByItem) {
+            $soldQty = max(1, (int) ($item->qty ?? 1));
+            $return = $returnedByItem->get($item->id);
+            $returnedQty = min($soldQty, max(0, (int) ($return->returned_qty ?? 0)));
+            $remainingQty = $soldQty - $returnedQty;
+
+            if ($remainingQty <= 0) {
+                return null;
+            }
+            if ($returnedQty === 0) {
+                return $item;
+            }
+
+            $remainingRatio = $remainingQty / $soldQty;
+            $visibleItem = clone $item;
+            $visibleItem->qty = $remainingQty;
+            foreach (['gross_weight', 'other_weight', 'net_weight', 'fine_weight', 'metal_amount', 'labour_amount', 'other_amount'] as $field) {
+                $visibleItem->{$field} = (float) ($item->{$field} ?? 0) * $remainingRatio;
+            }
+
+            $originalAmount = (float) ($item->total_amount ?? 0);
+            $returnedAmount = (float) ($return->returned_amount ?? 0);
+            $visibleItem->total_amount = $returnedAmount > 0.000001
+                ? max(0, round($originalAmount - $returnedAmount, 2))
+                : round($originalAmount * $remainingRatio, 2);
+
+            return $visibleItem;
+        })->filter()->values();
+    }
+
     /**
      * Show single sale
      */
@@ -1555,6 +1599,7 @@ class SaleController extends Controller
         $sale = Sale::with('customer', 'saleItems.itemset.item', 'saleItems.product')
             ->where('company_id', $company->id)
             ->findOrFail($saleId);
+        $sale->setRelation('saleItems', $this->saleItemsAfterReturns($sale));
 
         $advanceSummary = $this->getAdvanceSummary($company->id, (int) ($sale->customer_id ?? 0), $sale->sale_date);
         $saleAdvanceUsage = $this->getSaleAdvanceUsage($company->id, (int) $sale->id);
@@ -1578,13 +1623,15 @@ class SaleController extends Controller
         $sale = Sale::with(['customer', 'saleItems'])
             ->where('company_id', $company->id)
             ->findOrFail($saleId);
+        $invoiceItems = $this->saleItemsAfterReturns($sale);
+        $sale->setRelation('saleItems', $invoiceItems);
 
         $saleAdvanceUsage = $this->getSaleAdvanceUsage((int) $company->id, (int) $sale->id);
         $cashAdvanceApplied = (float) ($saleAdvanceUsage['cash_used'] ?? 0);
         $currentAmount = $cashAdvanceApplied > 0.000001
             ? (float) $sale->net_total + $cashAdvanceApplied
             : (float) $this->saleCashPayableTotal($sale);
-        $currentMetalDebit = (float) $sale->saleItems
+        $currentMetalDebit = (float) $invoiceItems
             ->filter(fn ($line) => (float) ($line->metal_rate ?? 0) <= 0.000001)
             ->sum('fine_weight');
 
@@ -1629,6 +1676,10 @@ class SaleController extends Controller
         ])
             ->where('company_id', $company->id)
             ->findOrFail($saleId);
+
+        // The invoice shows only the quantity still held by the customer. Return
+        // vouchers remain the audit record for the original sold lines.
+        $sale->setRelation('saleItems', $this->saleItemsAfterReturns($sale));
 
         $advanceSummary = $this->getAdvanceSummary($company->id, (int) ($sale->customer_id ?? 0), $sale->sale_date);
         $saleAdvanceUsage = $this->getSaleAdvanceUsage($company->id, (int) $sale->id);

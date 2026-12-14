@@ -64,15 +64,16 @@
                         ->mapWithKeys(fn($item) => [(string)$item->id => ['name'=>$item->item_name, 'metal'=>strtolower((string) $item->metal), 'available'=>(float)$item->raw_available_net, 'allowance'=>(float)$item->raw_edit_allowance]]);
                 @endphp
                 <script type="application/json" id="rawStockPreviewData">{!! json_encode($rawStockPreview, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT) !!}</script>
+                @include('company.jobwork_issue.source_receive')
                 <div id="castingStockPreview" class="alert alert-warning mt-3" style="display:none" aria-live="polite">
                     <strong>Automatic Casting metal allocation</strong>
                     <div id="castingStockPreviewText"></div>
                     <small>You may save this emergency Jobwork Issue even when silver is not assigned yet. The uncovered amount stays as this worker’s pending silver obligation (shown with a minus sign); when you later save a Casting Metal Issue for this worker, the system allocates it to the oldest pending CASTING Jobwork Issue automatically. This is not negative physical stock, and Bhuko is tracked separately.</small>
                 </div>
                 <div id="rawStockPreview" class="alert alert-info mt-3" style="display:none" aria-live="polite">
-                    <strong>Raw material stock (net grams)</strong>
+                    <strong>Company raw material stock (net grams)</strong>
                     <div id="rawStockPreviewRows"></div>
-                    <small>Stock comes from Receive / Purchase. All issued raw weight is deducted. Insufficient stock is saved as a negative balance. Availability is checked again when you save.</small>
+                    <small>Company totals are shown here. Saving uses only receipts belonging to the person linked to the selected worker, for the same item, oldest first. Stock belonging to other people is not used. Any uncovered issue is recorded as a shortage.</small>
                 </div>
                 <div class="table-responsive mt-3 jobwork-items-scroll">
                     <table class="table table-bordered" id="itemsTable">

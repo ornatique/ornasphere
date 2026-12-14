@@ -21,6 +21,11 @@ class SaleReturnItem extends Model
     {
         return $this->belongsTo(SaleItem::class);
     }
+
+    public function saleReturn()
+    {
+        return $this->belongsTo(SaleReturn::class, 'sale_return_id');
+    }
     public function approvalItem()
     {
         return $this->belongsTo(ApprovalItem::class, 'approval_item_id');

@@ -10,7 +10,7 @@
         </div>
         <div class="card-body">
             <div class="row mb-3">
-                <div class="col-md-3">
+                <div class="col-md-2">
                     <label>Item</label>
                     <select id="item_id" class="form-select">
                         <option value="">All Items</option>
@@ -19,7 +19,16 @@
                         @endforeach
                     </select>
                 </div>
-                <div class="col-md-3">
+                <div class="col-md-2">
+                    <label for="carat">Carat</label>
+                    <select id="carat" class="form-select">
+                        <option value="">All Carats</option>
+                        @foreach($carats as $carat)
+                            <option value="{{ number_format((float) $carat, 2, '.', '') }}">{{ number_format((float) $carat, 2, '.', '') }}K</option>
+                        @endforeach
+                    </select>
+                </div>
+                <div class="col-md-2">
                     <label>Party</label>
                     <select id="customer_id" class="form-select">
                         <option value="">All Parties</option>
@@ -87,7 +96,7 @@
                 <p>Account balances only; excluded from physical stock totals. Branch and Supplier filters apply separately from the stock filters.</p>
                 <div class="table-responsive"><table class="table table-bordered mb-0">
                     <thead><tr><th>Supplier</th><th>Branch</th><th>Cash balance (INR)</th><th>Gold fine (g)</th><th>Silver fine (g)</th></tr></thead>
-                    <tbody id="supplier-balances"><tr><td colspan="5">Loading supplier balances…</td></tr></tbody>
+                    <tbody id="supplier-balances"><tr><td colspan="5">Loading supplier balancesï¿½</td></tr></tbody>
                 </table></div>
             </section>
             <section class="border rounded p-3 mb-4">
@@ -106,11 +115,13 @@
                     <tbody id="worker-bhuko-balances"><tr><td colspan="6">Loading worker Bhuko balances...</td></tr></tbody>
                 </table></div>
             </section>
+            <div class="table-responsive stock-position-table-wrap">
             <table class="table table-bordered" id="stockTable">
                 <thead>
                     <tr>
                         <th>#</th>
                         <th>Item</th>
+                        <th>Carat</th>
                         <th>Stock Types</th>
                         <th>Parties</th>
                         <th>Qty Pcs</th>
@@ -123,10 +134,69 @@
                     <th>With image</th><th>Without image</th><th>Branch</th></tr>
                 </thead>
             </table>
+            </div>
         </div>
     </div>
 </div>
 @endsection
+
+@push('styles')
+<style>
+    .stock-position-table-wrap { width: 100%; }
+    #stockTable { min-width: 1180px; }
+    #stockTable th, #stockTable td { vertical-align: middle; }
+
+    @media (max-width: 767.98px) {
+        .stock-position-table-wrap { overflow: visible; }
+        #stockTable,
+        #stockTable tbody,
+        #stockTable tbody tr,
+        #stockTable tbody td { display: block; width: 100% !important; }
+        #stockTable { min-width: 0 !important; border: 0; }
+        #stockTable thead { display: none; }
+        #stockTable tbody tr {
+            margin: 0 0 14px;
+            border: 1px solid rgba(128, 128, 128, .45);
+            border-radius: 8px;
+            overflow: hidden;
+        }
+        #stockTable tbody td {
+            display: flex;
+            justify-content: space-between;
+            align-items: flex-start;
+            gap: 14px;
+            padding: 9px 11px;
+            border-width: 0 0 1px;
+            overflow-wrap: anywhere;
+            text-align: right;
+        }
+        #stockTable tbody td:last-child { border-bottom: 0; }
+        #stockTable tbody td::before {
+            content: attr(data-label);
+            flex: 0 0 42%;
+            font-weight: 600;
+            text-align: left;
+        }
+        #stockTable tbody td.stock-position-row-number { display: none; }
+        #stockTable tbody td[colspan] {
+            display: block;
+            text-align: center;
+        }
+        #stockTable tbody td[colspan]::before { content: none; }
+        .stock-position-table-wrap .dataTables_wrapper .dataTables_length,
+        .stock-position-table-wrap .dataTables_wrapper .dataTables_filter,
+        .stock-position-table-wrap .dataTables_wrapper .dataTables_info,
+        .stock-position-table-wrap .dataTables_wrapper .dataTables_paginate {
+            float: none !important;
+            width: 100%;
+            text-align: left !important;
+            margin: 8px 0;
+        }
+        .stock-position-table-wrap .dataTables_wrapper .dataTables_filter input { max-width: 65%; }
+        .stock-position-table-wrap .dataTables_wrapper .dataTables_paginate { text-align: center !important; }
+    }
+</style>
+@endpush
 
 @push('scripts')
 <script>
@@ -145,35 +215,52 @@ $(function () {
             placeholder: 'All Parties',
             allowClear: true
         });
+
+        $('#carat').select2({
+            theme: 'bootstrap4',
+            width: '100%',
+            placeholder: 'All Carats',
+            allowClear: true
+        });
     }
+
+    const mobileLabel = function (label, className) {
+        return {
+            className: className || '',
+            createdCell: function (cell) { cell.setAttribute('data-label', label); }
+        };
+    };
 
     const table = $('#stockTable').DataTable({
         processing: true,
         serverSide: true,
+        scrollX: false,
         ajax: {
             url: "{{ route('company.reports.stock-position.index', $company->slug) }}",
             data: function (d) {
                 d.item_id = $('#item_id').val();
+                d.carat = $('#carat').val();
                 d.customer_id = $('#customer_id').val();
                 d.stock_type = $('#stock_type').val();
                 d.supplier_id = $('#supplier_balance_id').val();
             }
         },
         columns: [
-            { data: 'DT_RowIndex', orderable: false, searchable: false },
-            { data: 'item_name_link', name: 'item_name' },
-            { data: 'stock_type_name', name: 'stock_type_name' },
-            { data: 'customer_name', name: 'customer_name' },
-            { data: 'qty_pcs', orderable: false, searchable: false },
-            { data: 'gross_weight', orderable: false, searchable: false },
-            { data: 'other_weight', orderable: false, searchable: false },
-            { data: 'net_weight', orderable: false, searchable: false },
-            { data: 'fine_weight', orderable: false, searchable: false },
-            { data: 'labour_amount', orderable: false, searchable: false },
-            { data: 'other_amount', orderable: false, searchable: false },
-            { data: 'with_image', orderable: false, searchable: false, className: 'text-center' },
-            { data: 'without_image', orderable: false, searchable: false, className: 'text-center' },
-            { data: 'branch_name', orderable: false, searchable: false, defaultContent: '' },
+            Object.assign({ data: 'DT_RowIndex', orderable: false, searchable: false }, mobileLabel('#', 'stock-position-row-number')),
+            Object.assign({ data: 'item_name_link', name: 'item_name' }, mobileLabel('Item')),
+            Object.assign({ data: 'carat', orderable: false, searchable: false, render: function (value) { return value === null || value === '' ? '-' : Number(value).toFixed(2) + 'K'; } }, mobileLabel('Carat')),
+            Object.assign({ data: 'stock_type_name', name: 'stock_type_name' }, mobileLabel('Stock Types')),
+            Object.assign({ data: 'customer_name', name: 'customer_name' }, mobileLabel('Parties')),
+            Object.assign({ data: 'qty_pcs', orderable: false, searchable: false }, mobileLabel('Qty Pcs')),
+            Object.assign({ data: 'gross_weight', orderable: false, searchable: false }, mobileLabel('Gross Wt')),
+            Object.assign({ data: 'other_weight', orderable: false, searchable: false }, mobileLabel('Other Wt')),
+            Object.assign({ data: 'net_weight', orderable: false, searchable: false }, mobileLabel('Net Wt')),
+            Object.assign({ data: 'fine_weight', orderable: false, searchable: false }, mobileLabel('Fine Wt')),
+            Object.assign({ data: 'labour_amount', orderable: false, searchable: false }, mobileLabel('Labour Amt')),
+            Object.assign({ data: 'other_amount', orderable: false, searchable: false }, mobileLabel('Other Amt')),
+            Object.assign({ data: 'with_image', orderable: false, searchable: false }, mobileLabel('With image', 'text-center')),
+            Object.assign({ data: 'without_image', orderable: false, searchable: false }, mobileLabel('Without image', 'text-center')),
+            Object.assign({ data: 'branch_name', orderable: false, searchable: false, defaultContent: '' }, mobileLabel('Branch')),
         ]
     });
 
@@ -235,6 +322,7 @@ $(function () {
     $('#filter').on('click', function () { table.draw(); });
     $('#reset').on('click', function () {
         $('#item_id').val('').trigger('change.select2');
+        $('#carat').val('').trigger('change.select2');
         $('#customer_id').val('').trigger('change.select2');
         $('#stock_type').val('');
         table.draw();
@@ -243,6 +331,7 @@ $(function () {
     function queryParams() {
         return $.param({
             item_id: $('#item_id').val(),
+            carat: $('#carat').val(),
             customer_id: $('#customer_id').val(),
             stock_type: $('#stock_type').val()
         });

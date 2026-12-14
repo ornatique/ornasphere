@@ -392,6 +392,14 @@ Route::middleware(['auth:sanctum', 'single.api.token', 'company.active', 'worker
     Route::post('/item-sets/finalize', [ItemSetController::class, 'finalize']);
     Route::post('/item-sets/upload-image', [ItemSetController::class, 'uploadLabelImage']);
     Route::post('/item-sets/print/pdf', [\App\Http\Controllers\Api\ItemLabelPrintController::class, 'pdf']);
+    Route::post('/item-sets/print/pdf/preview', [\App\Http\Controllers\Api\ItemLabelPrintController::class, 'preview']);
+    Route::post('/item-sets/print/roll', [\App\Http\Controllers\Api\ItemLabelPrintController::class, 'rollPreview']);
+    Route::post('/item-sets/print/roll/preview', [\App\Http\Controllers\Api\ItemLabelPrintController::class, 'rollPreview']);
+    Route::post('/item-sets/print/roll/execute', [\App\Http\Controllers\Api\ItemLabelPrintController::class, 'rollExecute']);
+    Route::post('/item-sets/print/roll/pdf', [\App\Http\Controllers\Api\ItemLabelPrintController::class, 'rollPdf']);
+    Route::post('/item-sets/print/roll/pdf/download', [\App\Http\Controllers\Api\ItemLabelPrintController::class, 'rollPdfDownload']);
+    Route::post('/item-sets/print/roll/pdf/preview', [\App\Http\Controllers\Api\ItemLabelPrintController::class, 'rollPdfPreview']);
+    Route::post('/item-sets/print/roll/pdf/json', [\App\Http\Controllers\Api\ItemLabelPrintController::class, 'rollPdfJson']);
     Route::get('/item-sets/qr-list', [ItemSetController::class, 'listset_data']);
     Route::get('/item-sets/bulk-list', [ItemSetController::class, 'bulkListsetData']);
     Route::get('/item-sets/{id}/image', [ItemSetController::class, 'showImage'])->whereNumber('id');
@@ -502,6 +510,7 @@ Route::middleware(['auth:sanctum', 'single.api.token', 'company.active', 'worker
     Route::get('/returns/list', [SaleReturnApiController::class, 'list_of_return']);
     Route::get('/returns/export/listpdf', [SaleReturnApiController::class, 'exportListPdf']);
     Route::get('/returns/customers', [SaleReturnApiController::class, 'getSalesForReturn']);
+    Route::get('/returns/eligible-sold-items', [SaleReturnApiController::class, 'eligibleSoldItems']);
     Route::get('/returns/sale/{saleId}', [SaleReturnApiController::class, 'saleDetails']);
     Route::get('/returns/{id}', [SaleReturnApiController::class, 'show'])->whereNumber('id');
     Route::put('/returns/{id}', [SaleReturnApiController::class, 'updateApprovalReturn'])->whereNumber('id');
@@ -509,10 +518,12 @@ Route::middleware(['auth:sanctum', 'single.api.token', 'company.active', 'worker
     Route::post('/returns/store', [SaleReturnApiController::class, 'store']);
     Route::get('/returns/pdf/{returnId}', [SaleReturnApiController::class, 'pdf']);
     Route::post('/returns/scan-product', [SaleReturnApiController::class, 'scanProduct']);
+    Route::post('/returns/scan-sold-item', [SaleReturnApiController::class, 'scanSoldItem']);
     Route::post('/returns/scan-qr', [SaleReturnApiController::class, 'scanQr']);
     Route::get('/returns/approval-items', [SaleReturnApiController::class, 'approvalReturnItems']);
     Route::post('/returns/approval-cart/add', [SaleReturnApiController::class, 'reserveApprovalReturnItem']);
     Route::post('/returns/process-selected', [SaleReturnApiController::class, 'processSelected']);
+    Route::post('/returns/confirm-sold-items', [SaleReturnApiController::class, 'processSelected']);
     Route::get('/returns/cart-list', [SaleReturnApiController::class, 'returnCartList']);
     Route::delete('/returns/cart-remove/{id}', [SaleReturnApiController::class, 'removeCartItem']);
     Route::post('/returns/confirm-return', [SaleReturnApiController::class, 'confirmReturn']);

@@ -270,11 +270,11 @@
         <div class="card-body">
             <div class="row mb-3">
                 <div class="col-md-4">
-                    <label>Customer</label>
+                    <label>Customer / Worker / Supplier / Bullion</label>
                     <select id="filter_customer" class="form-select" @disabled(isset($return))>
-                        <option value="">Select Customer</option>
+                        <option value="">Select a person</option>
                         @foreach($customers as $customer)
-                        <option value="{{ $customer->id }}" @selected(isset($return) && $loop->first)>{{ $customer->name }}</option>
+                        <option value="{{ $customer->id }}" @selected(isset($return) && $loop->first)>{{ $customer->name }} — {{ $customer->categoryPerson->category_name ?? 'Customer' }}</option>
                         @endforeach
                     </select>
                 </div>

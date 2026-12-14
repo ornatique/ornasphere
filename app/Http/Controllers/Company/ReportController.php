@@ -23,6 +23,8 @@ use Yajra\DataTables\Facades\DataTables;
 
 class ReportController extends Controller
 {
+    private array $salesSummaryMetricCache = [];
+
     public function visitingCardsCreate(Request $request, $slug)
     {
         $company = Company::whereSlug($slug)->firstOrFail();
@@ -233,18 +235,20 @@ class ReportController extends Controller
                 ->addColumn('remarks', fn($row) => $row->remarks ?? '-')
                 ->addColumn('created_by', fn($row) => optional($row->creator)->name ?? '-')
                 ->editColumn('sale_date', fn($row) => optional($row->sale_date)?->format('d-m-Y') ?? '-')
-                ->addColumn('qty_pcs', fn($row) => (int) ($row->total_qty ?? 0))
-                ->addColumn('gross_weight', fn($row) => number_format((float) ($row->total_gross_weight ?? 0), 3))
-                ->addColumn('other_weight', fn($row) => number_format((float) ($row->total_other_weight ?? 0), 3))
-                ->addColumn('net_weight', fn($row) => number_format((float) ($row->total_net_weight ?? 0), 3))
-                ->addColumn('purity', fn($row) => number_format((float) ($row->total_purity ?? 0), 3))
-                ->addColumn('waste_percent', fn($row) => number_format((float) ($row->total_waste_percent ?? 0), 3))
-                ->addColumn('fine_weight', fn($row) => number_format((float) ($row->total_fine_weight ?? 0), 3))
-                ->addColumn('metal_rate', fn($row) => number_format((float) ($row->total_metal_rate ?? 0), 2))
-                ->addColumn('metal_amount', fn($row) => number_format((float) ($row->total_metal_amount ?? 0), 2))
-                ->addColumn('labour_rate', fn($row) => number_format((float) ($row->total_labour_rate ?? 0), 2))
-                ->addColumn('labour_amount', fn($row) => number_format((float) ($row->total_labour_amount ?? 0), 2))
-                ->addColumn('other_amount', fn($row) => number_format((float) ($row->total_other_amount ?? 0), 2))
+                ->addColumn('qty_pcs', fn($row) => (int) $this->salesSummaryMetrics($row)['qty_pcs'])
+                ->addColumn('returned_qty', fn($row) => (int) $this->salesSummaryMetrics($row)['returned_qty'])
+                ->addColumn('return_amount', fn($row) => number_format((float) $this->salesSummaryMetrics($row)['return_amount'], 2))
+                ->addColumn('gross_weight', fn($row) => number_format((float) $this->salesSummaryMetrics($row)['gross_weight'], 3))
+                ->addColumn('other_weight', fn($row) => number_format((float) $this->salesSummaryMetrics($row)['other_weight'], 3))
+                ->addColumn('net_weight', fn($row) => number_format((float) $this->salesSummaryMetrics($row)['net_weight'], 3))
+                ->addColumn('purity', fn($row) => number_format((float) $this->salesSummaryMetrics($row)['purity'], 3))
+                ->addColumn('waste_percent', fn($row) => number_format((float) $this->salesSummaryMetrics($row)['waste_percent'], 3))
+                ->addColumn('fine_weight', fn($row) => number_format((float) $this->salesSummaryMetrics($row)['fine_weight'], 3))
+                ->addColumn('metal_rate', fn($row) => number_format((float) $this->salesSummaryMetrics($row)['metal_rate'], 2))
+                ->addColumn('metal_amount', fn($row) => number_format((float) $this->salesSummaryMetrics($row)['metal_amount'], 2))
+                ->addColumn('labour_rate', fn($row) => number_format((float) $this->salesSummaryMetrics($row)['labour_rate'], 2))
+                ->addColumn('labour_amount', fn($row) => number_format((float) $this->salesSummaryMetrics($row)['labour_amount'], 2))
+                ->addColumn('other_amount', fn($row) => number_format((float) $this->salesSummaryMetrics($row)['other_amount'], 2))
                 ->editColumn('net_total', fn($row) => number_format((float) ($row->net_total ?? 0), 2))
                 ->addColumn('sale_id', fn($row) => $row->id)
                 ->with(['totals' => $totals])
@@ -263,7 +267,7 @@ class ReportController extends Controller
     {
         $company = Company::whereSlug($slug)->firstOrFail();
         \App\Services\ReportBranches::ids($company);
-        $rows = $this->salesSummaryBaseQuery($company, $request)->latest()->get();
+        $rows = $this->salesSummaryRows($company, $request);
         $totals = $this->salesSummaryTotals($company, $request);
         $visibleColumns = $this->salesSummaryVisibleColumns($request);
 
@@ -284,7 +288,7 @@ class ReportController extends Controller
     {
         $company = Company::whereSlug($slug)->firstOrFail();
         \App\Services\ReportBranches::ids($company);
-        $rows = $this->salesSummaryBaseQuery($company, $request)->latest()->get();
+        $rows = $this->salesSummaryRows($company, $request);
         $totals = $this->salesSummaryTotals($company, $request);
         $visibleColumns = $this->salesSummaryVisibleColumns($request);
 
@@ -319,6 +323,18 @@ class ReportController extends Controller
                 fputcsv($out, $this->salesSummaryDetailsExportRow($item, $columns));
             }
             fputcsv($out, $this->salesSummaryDetailsExportTotalRow($payload['summary'], $columns));
+            if (!empty($payload['returned_items'])) {
+                fputcsv($out, []);
+                fputcsv($out, ['Returned Items']);
+                fputcsv($out, ['Return Voucher', 'Return Date', 'Label', 'Item', 'Qty', 'Return Amount', 'Reason / Remarks']);
+                foreach ($payload['returned_items'] as $item) {
+                    fputcsv($out, [
+                        $item['return_voucher_no'] ?? '-', $item['return_date'] ?? '-', $item['label'] ?? '-',
+                        $item['item_name'] ?? '-', $item['qty_pcs'] ?? 0, $item['total_amount'] ?? '0.00', $item['remarks'] ?? '-',
+                    ]);
+                }
+                fputcsv($out, ['Returned total', '', '', '', $payload['return_summary']['qty_pcs'] ?? 0, $payload['return_summary']['return_amount'] ?? '0.00', '']);
+            }
             fclose($out);
         }, 'sales_summary_details.csv', [
             'Content-Type' => 'text/csv; charset=UTF-8',
@@ -337,6 +353,8 @@ class ReportController extends Controller
             'sale' => $payload['sale'],
             'summary' => $payload['summary'],
             'items' => $payload['items'],
+            'returned_items' => $payload['returned_items'],
+            'return_summary' => $payload['return_summary'],
             'columns' => $columns,
         ])->setPaper('a4', 'portrait')->download('sales_summary_details.pdf');
     }
@@ -501,7 +519,14 @@ class ReportController extends Controller
             ->select('id', 'name', 'company_id')
             ->get();
 
-        return view('company.reports.stock_position', compact('company', 'items', 'customers'));
+        $carats = DB::table('items')
+            ->whereIn('company_id', \App\Services\ReportBranches::ids($company))
+            ->whereRaw('COALESCE(NULLIF(outward_carat, 0), NULLIF(inward_carat, 0)) > 0')
+            ->selectRaw('DISTINCT CAST(COALESCE(NULLIF(outward_carat, 0), NULLIF(inward_carat, 0)) AS DECIMAL(8,2)) as carat')
+            ->orderBy('carat')
+            ->pluck('carat');
+
+        return view('company.reports.stock_position', compact('company', 'items', 'customers', 'carats'));
     }
 
     public function stockPositionExcel(Request $request, $slug): StreamedResponse
@@ -512,10 +537,11 @@ class ReportController extends Controller
 
         return response()->streamDownload(function () use ($rows) {
             $out = fopen('php://output', 'w');
-            fputcsv($out, ['Item', 'Stock Types', 'Parties', 'Qty Pcs', 'Gross Wt', 'Other Wt', 'Net Wt', 'Fine Wt', 'Labour Amt', 'Other Amt', 'With image', 'Without image', 'Branch']);
+            fputcsv($out, ['Item', 'Carat', 'Stock Types', 'Parties', 'Qty Pcs', 'Gross Wt', 'Other Wt', 'Net Wt', 'Fine Wt', 'Labour Amt', 'Other Amt', 'With image', 'Without image', 'Branch']);
             foreach ($rows as $r) {
                 fputcsv($out, [
                     $r->item_name,
+                    $r->carat !== null ? number_format((float) $r->carat, 2, '.', '') : '-',
                     $r->stock_type_name,
                     $r->customer_name,
                     (int) ($r->qty_pcs ?? 0),
@@ -1406,10 +1432,14 @@ class ReportController extends Controller
                 ->addColumn('label_created_at_fmt', fn($row) => $row['label_created_at_fmt'] ?: '-')
                 ->addColumn('label_printed_at_fmt', fn($row) => $row['label_printed_at_fmt'] ?: '-')
                 ->addColumn('approval_history_html', fn($row) => $this->historyToLinks($row['approval_history'] ?? [], 'approval', $slug))
+                ->addColumn('approval_sale_history_html', fn($row) => $this->historyToLinks($row['approval_sale_history'] ?? [], 'sale', $slug))
+                ->addColumn('approval_return_history_html', fn($row) => $this->historyToLinks($row['approval_return_history'] ?? [], 'return', $slug))
                 ->addColumn('sale_history_html', fn($row) => $this->historyToLinks($row['sale_history'] ?? [], 'sale', $slug))
-                ->addColumn('return_history_html', fn($row) => $this->historyToLinks($row['return_history'] ?? [], 'return', $slug))
+                ->addColumn('sale_return_history_html', fn($row) => $this->historyToLinks($row['sale_return_history'] ?? [], 'return', $slug))
+                ->addColumn('last_process', fn($row) => $row['last_process'] ?? '-')
+                ->addColumn('last_process_at_fmt', fn($row) => $row['last_process_at_fmt'] ?? '-')
                 ->addColumn('current_status', fn($row) => $row['current_status'])
-                ->rawColumns(['approval_history_html', 'sale_history_html', 'return_history_html'])
+                ->rawColumns(['approval_history_html', 'approval_sale_history_html', 'approval_return_history_html', 'sale_history_html', 'sale_return_history_html'])
                 ->make(true);
         }
 
@@ -1479,14 +1509,18 @@ class ReportController extends Controller
         $company = Company::whereSlug($slug)->firstOrFail();
         \App\Services\ReportBranches::ids($company, $request);
         $rows = $this->barcodeHistoryRows($company, $request);
-        $export = [['Item', 'Label Code', 'Label Created At', 'Label Printed At', 'Approval History', 'Sale History', 'Return History', 'Current Status', 'Company / Branch']];
+        $export = [['Item', 'Label Code', 'Label Created At', 'Label Printed At', 'Approval History', 'Approval Sale History', 'Approval Return History', 'Sale History', 'Sale Return History', 'Last Process', 'Last Process At', 'Current Status', 'Company / Branch']];
         foreach ($rows as $row) {
             $export[] = [
                 $row['item_name'] ?? '-', $row['label_code'] ?? '-',
                 $row['label_created_at_fmt'] ?? '-', $row['label_printed_at_fmt'] ?? '-',
                 $this->historyToText($row['approval_history'] ?? []),
+                $this->historyToText($row['approval_sale_history'] ?? []),
+                $this->historyToText($row['approval_return_history'] ?? []),
                 $this->historyToText($row['sale_history'] ?? []),
-                $this->historyToText($row['return_history'] ?? []),
+                $this->historyToText($row['sale_return_history'] ?? []),
+                $row['last_process'] ?? '-',
+                $row['last_process_at_fmt'] ?? '-',
                 $row['current_status'] ?? '-',
                 \App\Services\ReportBranches::name(data_get($row, 'company_id')),
             ];
@@ -1524,6 +1558,8 @@ class ReportController extends Controller
             'labour_amount' => ['label' => 'Labour Amt', 'total_key' => 'labour_amount', 'decimals' => 2],
             'other_amount' => ['label' => 'Other Amt', 'total_key' => 'other_amount', 'decimals' => 2],
             'net_total' => ['label' => 'Total', 'total_key' => 'net_total', 'decimals' => 2],
+            'returned_qty' => ['label' => 'Returned Qty', 'total_key' => 'returned_qty', 'decimals' => 0],
+            'return_amount' => ['label' => 'Return Amount', 'total_key' => 'return_amount', 'decimals' => 2],
             'remarks' => ['label' => 'Remarks', 'total' => ''],
             'created_by' => ['label' => 'Created By', 'total' => ''],
         ];
@@ -1567,7 +1603,7 @@ class ReportController extends Controller
         }
 
         if (!is_array($requested) || empty($requested)) {
-            $requested = ['voucher_no', 'date', 'customer', 'qty_pcs', 'gross_weight', 'other_weight', 'net_weight', 'purity', 'waste_percent', 'fine_weight', 'metal_rate', 'metal_amount', 'labour_rate', 'labour_amount', 'other_amount', 'net_total', 'remarks', 'created_by'];
+            $requested = ['voucher_no', 'date', 'customer', 'returned_qty', 'return_amount', 'qty_pcs', 'gross_weight', 'other_weight', 'net_weight', 'purity', 'waste_percent', 'fine_weight', 'metal_rate', 'metal_amount', 'labour_rate', 'labour_amount', 'other_amount', 'net_total', 'remarks', 'created_by'];
         }
 
         $visible = ['branch' => $definitions['branch'] + ['key'=>'branch']];
@@ -1621,57 +1657,60 @@ class ReportController extends Controller
     {
         abort_unless(in_array((int) $sale->company_id, \App\Services\ReportBranches::ids($company), true), 404);
 
-        $sale->load(['customer', 'creator', 'saleItems.itemset.item', 'saleItems.product']);
+        $sale->load(['customer', 'creator', 'saleItems.itemset.item', 'saleItems.product', 'saleItems.returnItems.saleReturn']);
+        $items = collect();
+        $returnedItems = collect();
 
-        $items = $sale->saleItems
-            ->sortBy('id')
-            ->values()
-            ->map(function ($row) use ($sale) {
-                $itemSet = $row->itemset;
-                $item = $row->product ?? optional($itemSet)->item;
-                $grossWeight = (float) ($row->gross_weight ?? 0);
-                $otherWeight = (float) ($row->other_weight ?? 0);
-                $netWeight = (float) ($row->net_weight ?? max(0, $grossWeight - $otherWeight));
-                $fineWeight = (float) ($row->fine_weight ?? 0);
-                $metalAmount = (float) ($row->metal_amount ?? 0);
-                $labourAmount = (float) ($row->labour_amount ?? 0);
-                $otherAmount = (float) ($row->other_amount ?? 0);
-                $totalAmount = (float) ($row->total_amount ?? 0);
+        foreach ($sale->saleItems->sortBy('id') as $row) {
+            $soldQty = max(1, (int) ($row->qty ?? 1));
+            $returnRows = $row->returnItems->filter(fn ($returnRow) => $returnRow->saleReturn && (int) $returnRow->saleReturn->sale_id === (int) $sale->id);
+            $returnedQty = min($soldQty, (int) $returnRows->sum(fn ($returnRow) => (int) ($returnRow->qty ?? 1)));
+            $remainingQty = max(0, $soldQty - $returnedQty);
+            $ratio = $remainingQty / $soldQty;
+            $itemSet = $row->itemset;
+            $item = $row->product ?? optional($itemSet)->item;
+            $grossWeight = (float) ($row->gross_weight ?? 0) * $ratio;
+            $otherWeight = (float) ($row->other_weight ?? 0) * $ratio;
+            $netWeight = (float) ($row->net_weight ?? max(0, (float) $row->gross_weight - (float) $row->other_weight)) * $ratio;
+            $fineWeight = (float) ($row->fine_weight ?? 0) * $ratio;
+            $metalAmount = (float) ($row->metal_amount ?? 0) * $ratio;
+            $labourAmount = (float) ($row->labour_amount ?? 0) * $ratio;
+            $otherAmount = (float) ($row->other_amount ?? 0) * $ratio;
+            $totalAmount = max(0, (float) ($row->total_amount ?? 0) - (float) $returnRows->sum(fn ($returnRow) => (float) ($returnRow->return_amount ?? 0)));
 
-                return [
-                    'voucher_no' => $sale->voucher_no,
-                    'date' => optional($sale->sale_date)?->format('d-m-Y') ?? '-',
-                    'customer' => optional($sale->customer)->name ?? '-',
-                    'label' => optional($itemSet)->qr_code ?? optional($itemSet)->barcode ?? '-',
-                    'huid' => optional($itemSet)->HUID ?? '-',
-                    'item_name' => optional($item)->item_name ?? '-',
-                    'qty_pcs' => (int) ($row->qty ?? 0),
-                    'gross_weight' => number_format($grossWeight, 3),
-                    'other_weight' => number_format($otherWeight, 3),
-                    'net_weight' => number_format($netWeight, 3),
-                    'purity' => number_format((float) ($row->purity ?? 0), 3),
-                    'waste_percent' => number_format((float) ($row->waste_percent ?? 0), 3),
-                    'net_purity' => number_format((float) ($row->net_purity ?? 0), 3),
-                    'fine_weight' => number_format($fineWeight, 3),
-                    'metal_rate' => number_format((float) ($row->metal_rate ?? 0), 2),
-                    'metal_amount' => number_format($metalAmount, 2),
-                    'labour_rate' => number_format((float) ($row->labour_rate ?? 0), 2),
-                    'labour_amount' => number_format($labourAmount, 2),
-                    'other_amount' => number_format($otherAmount, 2),
-                    'total_amount' => number_format($totalAmount, 2),
-                    'net_total' => number_format($totalAmount, 2),
+            if ($remainingQty > 0) {
+                $items->push($this->salesSummaryDetailItem($sale, $row, $itemSet, $item, [
+                    'qty_pcs' => $remainingQty,
+                    'gross_weight' => $grossWeight,
+                    'other_weight' => $otherWeight,
+                    'net_weight' => $netWeight,
+                    'fine_weight' => $fineWeight,
+                    'metal_amount' => $metalAmount,
+                    'labour_amount' => $labourAmount,
+                    'other_amount' => $otherAmount,
+                    'total_amount' => $totalAmount,
                     'remarks' => $row->remarks ?? '-',
-                    '_qty_pcs' => (int) ($row->qty ?? 0),
-                    '_gross_weight' => $grossWeight,
-                    '_other_weight' => $otherWeight,
-                    '_net_weight' => $netWeight,
-                    '_fine_weight' => $fineWeight,
-                    '_metal_amount' => $metalAmount,
-                    '_labour_amount' => $labourAmount,
-                    '_other_amount' => $otherAmount,
-                    '_total_amount' => $totalAmount,
-                ];
-            });
+                ]));
+            }
+
+            foreach ($returnRows as $returnRow) {
+                $returnRatio = min(1, (int) ($returnRow->qty ?? 1) / $soldQty);
+                $returnedItems->push($this->salesSummaryDetailItem($sale, $row, $itemSet, $item, [
+                    'qty_pcs' => (int) ($returnRow->qty ?? 1),
+                    'gross_weight' => (float) ($row->gross_weight ?? 0) * $returnRatio,
+                    'other_weight' => (float) ($row->other_weight ?? 0) * $returnRatio,
+                    'net_weight' => (float) ($row->net_weight ?? 0) * $returnRatio,
+                    'fine_weight' => (float) ($row->fine_weight ?? 0) * $returnRatio,
+                    'metal_amount' => (float) ($row->metal_amount ?? 0) * $returnRatio,
+                    'labour_amount' => (float) ($row->labour_amount ?? 0) * $returnRatio,
+                    'other_amount' => (float) ($row->other_amount ?? 0) * $returnRatio,
+                    'total_amount' => (float) ($returnRow->return_amount ?? 0),
+                    'remarks' => $returnRow->saleReturn->remarks ?: ($returnRow->remarks ?? '-'),
+                    'return_voucher_no' => $returnRow->saleReturn->return_voucher_no ?? '-',
+                    'return_date' => $returnRow->saleReturn->return_date ? Carbon::parse($returnRow->saleReturn->return_date)->format('d-m-Y') : '-',
+                ]));
+            }
+        }
 
         return [
             'sale' => [
@@ -1680,9 +1719,12 @@ class ReportController extends Controller
                 'customer_name' => optional($sale->customer)->name ?? '-',
                 'remarks' => $sale->remarks ?? '-',
                 'created_by' => optional($sale->creator)->name ?? '-',
+                'branch_name' => \App\Services\ReportBranches::name($sale->company_id),
             ],
             'summary' => [
                 'qty_pcs' => (int) $items->sum('_qty_pcs'),
+                'returned_qty' => (int) $returnedItems->sum('_qty_pcs'),
+                'return_amount' => number_format((float) $returnedItems->sum('_total_amount'), 2),
                 'gross_weight' => number_format((float) $items->sum('_gross_weight'), 3),
                 'other_weight' => number_format((float) $items->sum('_other_weight'), 3),
                 'net_weight' => number_format((float) $items->sum('_net_weight'), 3),
@@ -1690,32 +1732,89 @@ class ReportController extends Controller
                 'metal_amount' => number_format((float) $items->sum('_metal_amount'), 2),
                 'labour_amount' => number_format((float) $items->sum('_labour_amount'), 2),
                 'other_amount' => number_format((float) $items->sum('_other_amount'), 2),
-                'total_amount' => number_format((float) $items->sum('_total_amount'), 2),
+                'total_amount' => number_format((float) $sale->net_total, 2),
+            ],
+            'return_summary' => [
+                'qty_pcs' => (int) $returnedItems->sum('_qty_pcs'),
+                'return_amount' => number_format((float) $returnedItems->sum('_total_amount'), 2),
             ],
             'items' => $items,
+            'returned_items' => $returnedItems,
         ];
     }
 
+    private function salesSummaryDetailItem(Sale $sale, $row, $itemSet, $item, array $values): array
+    {
+        $grossWeight = (float) $values['gross_weight'];
+        $otherWeight = (float) $values['other_weight'];
+        $netWeight = (float) $values['net_weight'];
+        $fineWeight = (float) $values['fine_weight'];
+        $metalAmount = (float) $values['metal_amount'];
+        $labourAmount = (float) $values['labour_amount'];
+        $otherAmount = (float) $values['other_amount'];
+        $totalAmount = (float) $values['total_amount'];
+
+        return [
+            'voucher_no' => $sale->voucher_no,
+            'date' => optional($sale->sale_date)?->format('d-m-Y') ?? '-',
+            'customer' => optional($sale->customer)->name ?? '-',
+            'label' => optional($itemSet)->qr_code ?? optional($itemSet)->barcode ?? '-',
+            'huid' => optional($itemSet)->HUID ?? '-',
+            'item_name' => optional($item)->item_name ?? '-',
+            'qty_pcs' => (int) $values['qty_pcs'],
+            'gross_weight' => number_format($grossWeight, 3),
+            'other_weight' => number_format($otherWeight, 3),
+            'net_weight' => number_format($netWeight, 3),
+            'purity' => number_format((float) ($row->purity ?? 0), 3),
+            'waste_percent' => number_format((float) ($row->waste_percent ?? 0), 3),
+            'net_purity' => number_format((float) ($row->net_purity ?? 0), 3),
+            'fine_weight' => number_format($fineWeight, 3),
+            'metal_rate' => number_format((float) ($row->metal_rate ?? 0), 2),
+            'metal_amount' => number_format($metalAmount, 2),
+            'labour_rate' => number_format((float) ($row->labour_rate ?? 0), 2),
+            'labour_amount' => number_format($labourAmount, 2),
+            'other_amount' => number_format($otherAmount, 2),
+            'total_amount' => number_format($totalAmount, 2),
+            'net_total' => number_format($totalAmount, 2),
+            'remarks' => $values['remarks'] ?? '-',
+            'return_voucher_no' => $values['return_voucher_no'] ?? '-',
+            'return_date' => $values['return_date'] ?? '-',
+            '_qty_pcs' => (int) $values['qty_pcs'],
+            '_gross_weight' => $grossWeight,
+            '_other_weight' => $otherWeight,
+            '_net_weight' => $netWeight,
+            '_fine_weight' => $fineWeight,
+            '_metal_amount' => $metalAmount,
+            '_labour_amount' => $labourAmount,
+            '_other_amount' => $otherAmount,
+            '_total_amount' => $totalAmount,
+        ];
+    }
+
+
     private function salesSummaryExportRow($row, array $visibleColumns): array
     {
+        $metrics = $this->salesSummaryMetrics($row);
         $values = [
             'branch' => \App\Services\ReportBranches::name($row->company_id),
             'voucher_no' => $row->voucher_no,
             'date' => optional($row->sale_date)?->format('d-m-Y'),
             'customer' => optional($row->customer)->name ?? '-',
-            'qty_pcs' => (int) ($row->total_qty ?? 0),
-            'gross_weight' => number_format((float) ($row->total_gross_weight ?? 0), 3, '.', ''),
-            'other_weight' => number_format((float) ($row->total_other_weight ?? 0), 3, '.', ''),
-            'net_weight' => number_format((float) ($row->total_net_weight ?? 0), 3, '.', ''),
-            'purity' => number_format((float) ($row->total_purity ?? 0), 3, '.', ''),
-            'waste_percent' => number_format((float) ($row->total_waste_percent ?? 0), 3, '.', ''),
-            'fine_weight' => number_format((float) ($row->total_fine_weight ?? 0), 3, '.', ''),
-            'metal_rate' => number_format((float) ($row->total_metal_rate ?? 0), 2, '.', ''),
-            'metal_amount' => number_format((float) ($row->total_metal_amount ?? 0), 2, '.', ''),
-            'labour_rate' => number_format((float) ($row->total_labour_rate ?? 0), 2, '.', ''),
-            'labour_amount' => number_format((float) ($row->total_labour_amount ?? 0), 2, '.', ''),
-            'other_amount' => number_format((float) ($row->total_other_amount ?? 0), 2, '.', ''),
-            'net_total' => number_format((float) ($row->net_total ?? 0), 2, '.', ''),
+            'qty_pcs' => (int) $metrics['qty_pcs'],
+            'returned_qty' => (int) $metrics['returned_qty'],
+            'return_amount' => number_format((float) $metrics['return_amount'], 2, '.', ''),
+            'gross_weight' => number_format((float) $metrics['gross_weight'], 3, '.', ''),
+            'other_weight' => number_format((float) $metrics['other_weight'], 3, '.', ''),
+            'net_weight' => number_format((float) $metrics['net_weight'], 3, '.', ''),
+            'purity' => number_format((float) $metrics['purity'], 3, '.', ''),
+            'waste_percent' => number_format((float) $metrics['waste_percent'], 3, '.', ''),
+            'fine_weight' => number_format((float) $metrics['fine_weight'], 3, '.', ''),
+            'metal_rate' => number_format((float) $metrics['metal_rate'], 2, '.', ''),
+            'metal_amount' => number_format((float) $metrics['metal_amount'], 2, '.', ''),
+            'labour_rate' => number_format((float) $metrics['labour_rate'], 2, '.', ''),
+            'labour_amount' => number_format((float) $metrics['labour_amount'], 2, '.', ''),
+            'other_amount' => number_format((float) $metrics['other_amount'], 2, '.', ''),
+            'net_total' => number_format((float) $metrics['net_total'], 2, '.', ''),
             'remarks' => $row->remarks ?? '-',
             'created_by' => optional($row->creator)->name ?? '-',
         ];
@@ -1792,36 +1891,7 @@ class ReportController extends Controller
 
     private function salesSummaryBaseQuery(Company $company, Request $request)
     {
-        $query = Sale::with(['customer', 'creator'])
-            ->select('sales.*')
-            ->withSum('saleItems as total_qty', 'qty')
-            ->withSum('saleItems as total_gross_weight', 'gross_weight')
-            ->withSum('saleItems as total_other_weight', 'other_weight')
-            ->withSum('saleItems as total_net_weight', 'net_weight')
-            ->selectSub(function ($q) {
-                $q->from('sale_items')
-                    ->selectRaw('COALESCE(SUM(net_weight * purity) / NULLIF(SUM(net_weight), 0), 0)')
-                    ->whereColumn('sale_items.sale_id', 'sales.id');
-            }, 'total_purity')
-            ->selectSub(function ($q) {
-                $q->from('sale_items')
-                    ->selectRaw('COALESCE(SUM(net_weight * waste_percent) / NULLIF(SUM(net_weight), 0), 0)')
-                    ->whereColumn('sale_items.sale_id', 'sales.id');
-            }, 'total_waste_percent')
-            ->withSum('saleItems as total_fine_weight', 'fine_weight')
-            ->selectSub(function ($q) {
-                $q->from('sale_items')
-                    ->selectRaw('COALESCE(SUM(COALESCE(fine_weight, 0) * COALESCE(metal_rate, 0)) / NULLIF(SUM(COALESCE(fine_weight, 0)), 0), 0)')
-                    ->whereColumn('sale_items.sale_id', 'sales.id');
-            }, 'total_metal_rate')
-            ->withSum('saleItems as total_metal_amount', 'metal_amount')
-            ->selectSub(function ($q) {
-                $q->from('sale_items')
-                    ->selectRaw('COALESCE(SUM(COALESCE(net_weight, 0) * COALESCE(labour_rate, 0)) / NULLIF(SUM(COALESCE(net_weight, 0)), 0), 0)')
-                    ->whereColumn('sale_items.sale_id', 'sales.id');
-            }, 'total_labour_rate')
-            ->withSum('saleItems as total_labour_amount', 'labour_amount')
-            ->withSum('saleItems as total_other_amount', 'other_amount')
+        $query = Sale::with(['customer', 'creator', 'saleItems.returnItems.saleReturn'])
             ->whereIn('company_id', \App\Services\ReportBranches::ids($company));
 
         if ($request->filled('customer_id')) {
@@ -1832,6 +1902,66 @@ class ReportController extends Controller
         }
 
         return $query;
+    }
+
+    private function salesSummaryRows(Company $company, Request $request)
+    {
+        return $this->salesSummaryBaseQuery($company, $request)->latest()->get()->each(function ($sale) {
+            foreach ($this->salesSummaryMetrics($sale) as $key => $value) {
+                $sale->setAttribute('total_'.$key, $value);
+            }
+        });
+    }
+
+    private function salesSummaryMetrics(Sale $sale): array
+    {
+        if (isset($this->salesSummaryMetricCache[$sale->id])) {
+            return $this->salesSummaryMetricCache[$sale->id];
+        }
+
+        $totals = array_fill_keys([
+            'qty_pcs', 'returned_qty', 'gross_weight', 'other_weight', 'net_weight', 'fine_weight',
+            'metal_amount', 'labour_amount', 'other_amount', 'return_amount', 'purity_weighted',
+            'waste_weighted', 'metal_rate_weighted', 'labour_rate_weighted', 'total_amount',
+        ], 0.0);
+
+        foreach ($sale->saleItems as $line) {
+            $soldQty = max(1, (int) ($line->qty ?? 1));
+            $returnRows = $line->returnItems->filter(fn ($returnRow) => $returnRow->saleReturn && (int) $returnRow->saleReturn->sale_id === (int) $sale->id);
+            $returnedQty = min($soldQty, (int) $returnRows->sum(fn ($returnRow) => (int) ($returnRow->qty ?? 1)));
+            $remainingQty = max(0, $soldQty - $returnedQty);
+            $ratio = $remainingQty / $soldQty;
+            $gross = (float) ($line->gross_weight ?? 0) * $ratio;
+            $other = (float) ($line->other_weight ?? 0) * $ratio;
+            $net = (float) ($line->net_weight ?? max(0, (float) $line->gross_weight - (float) $line->other_weight)) * $ratio;
+            $fine = (float) ($line->fine_weight ?? 0) * $ratio;
+
+            $totals['qty_pcs'] += $remainingQty;
+            $totals['returned_qty'] += $returnedQty;
+            $totals['gross_weight'] += $gross;
+            $totals['other_weight'] += $other;
+            $totals['net_weight'] += $net;
+            $totals['fine_weight'] += $fine;
+            $totals['metal_amount'] += (float) ($line->metal_amount ?? 0) * $ratio;
+            $totals['labour_amount'] += (float) ($line->labour_amount ?? 0) * $ratio;
+            $totals['other_amount'] += (float) ($line->other_amount ?? 0) * $ratio;
+            $totals['total_amount'] += (float) ($line->total_amount ?? 0) * $ratio;
+            $totals['purity_weighted'] += $net * (float) ($line->purity ?? 0);
+            $totals['waste_weighted'] += $net * (float) ($line->waste_percent ?? 0);
+            $totals['metal_rate_weighted'] += $fine * (float) ($line->metal_rate ?? 0);
+            $totals['labour_rate_weighted'] += $net * (float) ($line->labour_rate ?? 0);
+            $totals['return_amount'] += (float) $returnRows->sum(fn ($returnRow) => (float) ($returnRow->return_amount ?? 0));
+        }
+
+        $totals['purity'] = $totals['net_weight'] > 0 ? $totals['purity_weighted'] / $totals['net_weight'] : 0;
+        $totals['waste_percent'] = $totals['net_weight'] > 0 ? $totals['waste_weighted'] / $totals['net_weight'] : 0;
+        $totals['metal_rate'] = $totals['fine_weight'] > 0 ? $totals['metal_rate_weighted'] / $totals['fine_weight'] : 0;
+        $totals['labour_rate'] = $totals['net_weight'] > 0 ? $totals['labour_rate_weighted'] / $totals['net_weight'] : 0;
+        // Sale net_total is maintained by the return workflow and is the authoritative net amount.
+        $totals['net_total'] = (float) ($sale->net_total ?? $totals['total_amount']);
+        unset($totals['purity_weighted'], $totals['waste_weighted'], $totals['metal_rate_weighted'], $totals['labour_rate_weighted'], $totals['total_amount']);
+
+        return $this->salesSummaryMetricCache[$sale->id] = $totals;
     }
 
     private function purchaseReceiverSummaryBaseQuery(Company $company, Request $request)
@@ -1964,56 +2094,24 @@ class ReportController extends Controller
 
     private function salesSummaryTotals(Company $company, Request $request): array
     {
-        $applySalesFilters = function ($query) use ($company, $request) {
-            $query->whereIn('sales.company_id', \App\Services\ReportBranches::ids($company));
-
-            if ($request->filled('customer_id')) {
-                $query->where('sales.customer_id', (int) $request->customer_id);
+        $totals = array_fill_keys(['qty_pcs', 'returned_qty', 'gross_weight', 'other_weight', 'net_weight', 'purity', 'waste_percent', 'fine_weight', 'metal_rate', 'metal_amount', 'labour_rate', 'labour_amount', 'other_amount', 'net_total', 'return_amount'], 0.0);
+        foreach ($this->salesSummaryBaseQuery($company, $request)->get() as $sale) {
+            $metrics = $this->salesSummaryMetrics($sale);
+            foreach (['qty_pcs', 'returned_qty', 'gross_weight', 'other_weight', 'net_weight', 'fine_weight', 'metal_amount', 'labour_amount', 'other_amount', 'net_total', 'return_amount'] as $key) {
+                $totals[$key] += (float) ($metrics[$key] ?? 0);
             }
-            if ($request->filled('from_date') && $request->filled('to_date')) {
-                $query->whereBetween('sales.sale_date', [$request->from_date, $request->to_date]);
-            }
-        };
-
-        $weightAndAmountTotals = DB::table('sale_items')
-            ->join('sales', 'sales.id', '=', 'sale_items.sale_id')
-            ->where($applySalesFilters)
-            ->selectRaw('
-                COALESCE(SUM(sale_items.qty), 0) as qty_pcs,
-                COALESCE(SUM(sale_items.gross_weight), 0) as gross_weight,
-                COALESCE(SUM(sale_items.other_weight), 0) as other_weight,
-                COALESCE(SUM(sale_items.net_weight), 0) as net_weight,
-                COALESCE(SUM(sale_items.net_weight * sale_items.purity) / NULLIF(SUM(sale_items.net_weight), 0), 0) as purity,
-                COALESCE(SUM(sale_items.net_weight * sale_items.waste_percent) / NULLIF(SUM(sale_items.net_weight), 0), 0) as waste_percent,
-                COALESCE(SUM(sale_items.fine_weight), 0) as fine_weight,
-                COALESCE(SUM(COALESCE(sale_items.fine_weight, 0) * COALESCE(sale_items.metal_rate, 0)) / NULLIF(SUM(COALESCE(sale_items.fine_weight, 0)), 0), 0) as metal_rate,
-                COALESCE(SUM(sale_items.metal_amount), 0) as metal_amount,
-                COALESCE(SUM(COALESCE(sale_items.net_weight, 0) * COALESCE(sale_items.labour_rate, 0)) / NULLIF(SUM(COALESCE(sale_items.net_weight, 0)), 0), 0) as labour_rate,
-                COALESCE(SUM(sale_items.labour_amount), 0) as labour_amount,
-                COALESCE(SUM(sale_items.other_amount), 0) as other_amount
-            ')
-            ->first();
-
-        $netTotal = DB::table('sales')
-            ->where($applySalesFilters)
-            ->selectRaw('COALESCE(SUM(sales.net_total), 0) as net_total')
-            ->value('net_total');
-
-        return [
-            'qty_pcs' => (int) ($weightAndAmountTotals->qty_pcs ?? 0),
-            'gross_weight' => (float) ($weightAndAmountTotals->gross_weight ?? 0),
-            'other_weight' => (float) ($weightAndAmountTotals->other_weight ?? 0),
-            'net_weight' => (float) ($weightAndAmountTotals->net_weight ?? 0),
-            'purity' => (float) ($weightAndAmountTotals->purity ?? 0),
-            'waste_percent' => (float) ($weightAndAmountTotals->waste_percent ?? 0),
-            'fine_weight' => (float) ($weightAndAmountTotals->fine_weight ?? 0),
-            'metal_rate' => (float) ($weightAndAmountTotals->metal_rate ?? 0),
-            'metal_amount' => (float) ($weightAndAmountTotals->metal_amount ?? 0),
-            'labour_rate' => (float) ($weightAndAmountTotals->labour_rate ?? 0),
-            'labour_amount' => (float) ($weightAndAmountTotals->labour_amount ?? 0),
-            'other_amount' => (float) ($weightAndAmountTotals->other_amount ?? 0),
-            'net_total' => (float) ($netTotal ?? 0),
-        ];
+            $totals['purity'] += (float) ($metrics['purity'] ?? 0) * (float) ($metrics['net_weight'] ?? 0);
+            $totals['waste_percent'] += (float) ($metrics['waste_percent'] ?? 0) * (float) ($metrics['net_weight'] ?? 0);
+            $totals['metal_rate'] += (float) ($metrics['metal_rate'] ?? 0) * (float) ($metrics['fine_weight'] ?? 0);
+            $totals['labour_rate'] += (float) ($metrics['labour_rate'] ?? 0) * (float) ($metrics['net_weight'] ?? 0);
+        }
+        $totals['qty_pcs'] = (int) $totals['qty_pcs'];
+        $totals['returned_qty'] = (int) $totals['returned_qty'];
+        $totals['purity'] = $totals['net_weight'] > 0 ? $totals['purity'] / $totals['net_weight'] : 0;
+        $totals['waste_percent'] = $totals['net_weight'] > 0 ? $totals['waste_percent'] / $totals['net_weight'] : 0;
+        $totals['metal_rate'] = $totals['fine_weight'] > 0 ? $totals['metal_rate'] / $totals['fine_weight'] : 0;
+        $totals['labour_rate'] = $totals['net_weight'] > 0 ? $totals['labour_rate'] / $totals['net_weight'] : 0;
+        return $totals;
     }
 
     private function purchaseReceiverSummaryTotals(Company $company, Request $request): array
@@ -2034,7 +2132,10 @@ class ReportController extends Controller
 
     private function stockPositionBaseQuery(Company $company, Request $request)
     {
-        $request->validate(['stock_type' => 'nullable|in:raw_material,finished_item,customer_received,scrap,repair']);
+        $request->validate([
+            'stock_type' => 'nullable|in:raw_material,finished_item,customer_received,scrap,repair',
+            'carat' => 'nullable|numeric|min:0|max:999999.99',
+        ]);
         // A finished-item row is one QR label that may represent a batch of pieces.
         // Weights and charges are stored for the whole batch, while availability
         // changes piece-by-piece as sales are confirmed.
@@ -2107,20 +2208,32 @@ class ReportController extends Controller
         $directJobworkReceivedStock = DB::table('jobwork_receive_items as jri')
             ->join('jobwork_receives as jr', 'jr.id', '=', 'jri.jobwork_receive_id')
             ->join('items', 'items.id', '=', 'jri.item_id')
-            ->join('customers', 'customers.id', '=', 'jr.customer_id')
+            ->leftJoin('job_workers as receipt_worker', function ($join) {
+                $join->on('receipt_worker.id', '=', 'jr.job_worker_id')->on('receipt_worker.company_id', '=', 'jr.company_id');
+            })
+            ->leftJoin('customers', function ($join) {
+                $join->on('customers.id', '=', DB::raw('COALESCE(jr.customer_id, receipt_worker.person_id)'))->on('customers.company_id', '=', 'jr.company_id');
+            })
             ->leftJoinSub(app(\App\Services\JobworkRawStock::class)->consumption(\App\Services\ReportBranches::ids($company))->whereNull('a.voucher_item_id'), 'raw_direct_used', 'raw_direct_used.direct_receive_item_id', '=', 'jri.id')
             ->whereIn('jr.company_id', \App\Services\ReportBranches::ids($company))
-            ->where('jr.receive_type', 'direct')
-            ->whereNull('jr.jobwork_issue_id')
+            ->where(function ($query) {
+                $query->where(function ($direct) {
+                    $direct->where('jr.receive_type', 'direct')->whereNull('jr.jobwork_issue_id');
+                })->orWhere(function ($linked) {
+                    // Raw returns already restore their original receipt stock through consumption().
+                    $linked->whereNotNull('jr.jobwork_issue_id')
+                        ->whereRaw("COALESCE(LOWER(items.jobwork_item_type), '') <> 'raw'");
+                });
+            })
             ->when($request->filled('item_id'), fn ($q) => $q->where('jri.item_id', (int) $request->item_id))
-            ->when($request->filled('customer_id'), fn ($q) => $q->where('jr.customer_id', (int) $request->customer_id))
+            ->when($request->filled('customer_id'), fn ($q) => $q->whereRaw('COALESCE(jr.customer_id, receipt_worker.person_id) = ?', [(int) $request->customer_id]))
             ->select([
                 'jri.item_id',
                 'items.item_name',
                 DB::raw("'customer_received' as stock_type"),
-                DB::raw("'Direct Jobwork Receive' as stock_type_name"),
-                'jr.customer_id',
-                'customers.name as customer_name',
+                DB::raw("'Jobwork Receive' as stock_type_name"),
+                DB::raw('COALESCE(jr.customer_id, receipt_worker.person_id) as customer_id'),
+                DB::raw("COALESCE(customers.name, receipt_worker.name, '-') as customer_name"),
                 DB::raw('SUM(CASE WHEN COALESCE(jri.receive_net_wt,0) - COALESCE(raw_direct_used.used_net,0) <= 0.0005 THEN 0 WHEN COALESCE(jri.receive_qty_pcs, 0) > 0 THEN jri.receive_qty_pcs ELSE 1 END) as qty_pcs'),
                 DB::raw('SUM(COALESCE(jri.receive_gross_wt, 0) * CASE WHEN COALESCE(jri.receive_net_wt,0) > 0 THEN GREATEST(jri.receive_net_wt - COALESCE(raw_direct_used.used_net,0),0) / jri.receive_net_wt ELSE 1 END) as gross_weight'),
                 DB::raw('SUM(COALESCE(jri.other_wt, 0) * CASE WHEN COALESCE(jri.receive_net_wt,0) > 0 THEN GREATEST(jri.receive_net_wt - COALESCE(raw_direct_used.used_net,0),0) / jri.receive_net_wt ELSE 1 END) as other_weight'),
@@ -2130,7 +2243,7 @@ class ReportController extends Controller
                 DB::raw('SUM(COALESCE(jri.other_amt, 0) * CASE WHEN COALESCE(jri.receive_net_wt,0) > 0 THEN GREATEST(jri.receive_net_wt - COALESCE(raw_direct_used.used_net,0),0) / jri.receive_net_wt ELSE 1 END) as other_amount'),
                 'jr.company_id',
             ])
-            ->groupBy('jr.company_id', 'jri.item_id', 'items.item_name', 'jr.customer_id', 'customers.name');
+            ->groupBy('jr.company_id', 'jri.item_id', 'items.item_name', 'jr.customer_id', 'customers.name', 'receipt_worker.person_id', 'receipt_worker.name');
 
         $castingSortingStock = DB::table('casting_sorting_items as csi')
             ->join('items', 'items.id', '=', 'csi.item_id')
@@ -2242,7 +2355,16 @@ class ReportController extends Controller
         // types and parties remain summarized here; clicking the item opens its
         // receipt-level detail ledger.
         return DB::query()->fromSub($sourceRows, 'stock_group')
+            ->leftJoin('items as stock_item', function ($join) {
+                $join->on('stock_item.id', '=', 'stock_group.item_id')
+                    ->on('stock_item.company_id', '=', 'stock_group.company_id');
+            })
+            ->when($request->filled('carat'), fn ($query) => $query->whereRaw(
+                'COALESCE(NULLIF(stock_item.outward_carat, 0), NULLIF(stock_item.inward_carat, 0)) = ?',
+                [(float) $request->input('carat')]
+            ))
             ->selectRaw("stock_group.item_id, stock_group.item_name,
+                COALESCE(NULLIF(stock_item.outward_carat, 0), NULLIF(stock_item.inward_carat, 0)) as carat,
                 GROUP_CONCAT(DISTINCT stock_group.stock_type_name ORDER BY stock_group.stock_type_name SEPARATOR ', ') as stock_type_name,
                 GROUP_CONCAT(DISTINCT stock_group.customer_name ORDER BY stock_group.customer_name SEPARATOR ', ') as customer_name,
                 SUM(stock_group.qty_pcs) as qty_pcs,
@@ -2254,7 +2376,7 @@ class ReportController extends Controller
                 SUM(stock_group.other_amount) as other_amount,
                 SUM(stock_group.with_image) as with_image,
                 stock_group.company_id")
-            ->groupBy('stock_group.company_id', 'stock_group.item_id', 'stock_group.item_name');
+            ->groupBy('stock_group.company_id', 'stock_group.item_id', 'stock_group.item_name', 'stock_item.outward_carat', 'stock_item.inward_carat');
     }
 
     private function stockPositionSummary(Company $company, Request $request): array
@@ -2356,7 +2478,7 @@ class ReportController extends Controller
                     ->select([
                         'cav.company_id',
                         DB::raw("'Customer Received' as source"),
-                        DB::raw('cav.voucher_date as source_date'),
+                        DB::raw('TIMESTAMP(DATE(cav.voucher_date), COALESCE(TIME(cav.created_at), \'00:00:00\')) as source_date'),
                         'cav.voucher_no as reference_no',
                         DB::raw("COALESCE(items.item_name, cavi.item_name, 'Unknown Item') as item_name"),
                         DB::raw("'Customer Received' as stock_type_name"),
@@ -2382,21 +2504,33 @@ class ReportController extends Controller
                 DB::table('jobwork_receive_items as jri')
                     ->join('jobwork_receives as jr', 'jr.id', '=', 'jri.jobwork_receive_id')
                     ->join('items', 'items.id', '=', 'jri.item_id')
-                    ->join('customers', 'customers.id', '=', 'jr.customer_id')
+                    ->leftJoin('job_workers as receipt_worker', function ($join) {
+                $join->on('receipt_worker.id', '=', 'jr.job_worker_id')->on('receipt_worker.company_id', '=', 'jr.company_id');
+            })
+            ->leftJoin('customers', function ($join) {
+                $join->on('customers.id', '=', DB::raw('COALESCE(jr.customer_id, receipt_worker.person_id)'))->on('customers.company_id', '=', 'jr.company_id');
+            })
                     ->leftJoinSub(app(\App\Services\JobworkRawStock::class)->consumption(\App\Services\ReportBranches::ids($company))->whereNull('a.voucher_item_id'), 'raw_direct_used', 'raw_direct_used.direct_receive_item_id', '=', 'jri.id')
                     ->whereIn('jr.company_id', \App\Services\ReportBranches::ids($company))
-                    ->where('jr.receive_type', 'direct')
-                    ->whereNull('jr.jobwork_issue_id')
+                    ->where(function ($query) {
+                $query->where(function ($direct) {
+                    $direct->where('jr.receive_type', 'direct')->whereNull('jr.jobwork_issue_id');
+                })->orWhere(function ($linked) {
+                    // Raw returns already restore their original receipt stock through consumption().
+                    $linked->whereNotNull('jr.jobwork_issue_id')
+                        ->whereRaw("COALESCE(LOWER(items.jobwork_item_type), '') <> 'raw'");
+                });
+            })
                     ->where('jri.item_id', $itemId)
-                    ->when($customerId !== null, fn ($q) => $q->where('jr.customer_id', $customerId))
+                    ->when($customerId !== null, fn ($q) => $q->whereRaw('COALESCE(jr.customer_id, receipt_worker.person_id) = ?', [$customerId]))
                     ->select([
                         'jr.company_id',
-                        DB::raw("'Direct Jobwork Receive' as source"),
-                        DB::raw('jr.receive_date as source_date'),
+                        DB::raw("'Jobwork Receive' as source"),
+                        DB::raw('TIMESTAMP(DATE(jr.receive_date), COALESCE(TIME(jr.created_at), \'00:00:00\')) as source_date'),
                         'jr.receive_no as reference_no',
                         'items.item_name',
-                        DB::raw("'Direct Jobwork Receive' as stock_type_name"),
-                        'customers.name as customer_name',
+                        DB::raw("'Jobwork Receive' as stock_type_name"),
+                        DB::raw("COALESCE(customers.name, receipt_worker.name, '-') as customer_name"),
                         DB::raw('NULL as label_code'),
                         DB::raw('NULL as huid'),
                         DB::raw('NULL as size'),
@@ -3268,6 +3402,7 @@ class ReportController extends Controller
         return $itemSets->map(function ($set) use ($company) {
             $hasApprovalItemsetId = Schema::hasColumn('approval_items', 'itemset_id');
             $hasSaleReturnItemsetId = Schema::hasColumn('sale_return_items', 'itemset_id');
+            $hasSaleReturnApprovalItemId = Schema::hasColumn('sale_return_items', 'approval_item_id');
 
             $approvalHistory = DB::table('approval_items as ai')
                 ->join('approval_headers as ah', 'ah.id', '=', 'ai.approval_id')
@@ -3284,15 +3419,18 @@ class ReportController extends Controller
                 })
                 ->orderBy('ah.approval_date')
                 ->orderBy('ah.id')
-                ->get(['ai.id as approval_item_id', 'ah.id as approval_id', 'ah.approval_no', 'ah.approval_date', 'ai.status'])
+                ->get(['ai.id as approval_item_id', 'ah.id as approval_id', 'ah.approval_no', 'ah.approval_date', 'ah.created_at', 'ai.status'])
                 ->map(function ($r) {
-                    $date = $r->approval_date ? Carbon::parse($r->approval_date)->format('d-m-Y') : '-';
+                    $date = $r->created_at
+                        ? Carbon::parse($r->created_at)->format('d-m-Y h:i A')
+                        : ($r->approval_date ? Carbon::parse($r->approval_date)->format('d-m-Y') : '-');
                     $status = $r->status ?: '-';
                     return [
                         'id' => (int) $r->approval_id,
                         'approval_item_id' => (int) $r->approval_item_id,
                         'label' => "{$r->approval_no} ({$date}) [{$status}]",
                         'status' => $status,
+                        'event_at' => $r->created_at ?: $r->approval_date,
                     ];
                 })
                 ->values()
@@ -3304,7 +3442,8 @@ class ReportController extends Controller
                 ->values()
                 ->all();
 
-            $saleHistory = DB::table('sale_items as si')
+            $hasSaleApprovalItemId = Schema::hasColumn('sale_items', 'approval_item_id');
+            $saleRows = DB::table('sale_items as si')
                 ->join('sales as s', 's.id', '=', 'si.sale_id')
                 ->where('s.company_id', $set->company_id)
                 ->where(function ($q) use ($set, $approvalItemIds) {
@@ -3315,57 +3454,111 @@ class ReportController extends Controller
                 })
                 ->orderBy('s.sale_date')
                 ->orderBy('s.id')
-                ->get(['s.id as sale_id', 's.voucher_no', 's.sale_date'])
+                ->get(array_filter(['s.id as sale_id', 's.voucher_no', 's.sale_date', 's.created_at', $hasSaleApprovalItemId ? 'si.approval_item_id' : null]));
+
+            $saleHistory = $saleRows
+                ->filter(fn ($r) => !$hasSaleApprovalItemId || empty($r->approval_item_id))
+                ->unique('sale_id')
                 ->map(function ($r) {
-                    $date = $r->sale_date ? Carbon::parse($r->sale_date)->format('d-m-Y') : '-';
+                    $date = $r->created_at
+                        ? Carbon::parse($r->created_at)->format('d-m-Y h:i A')
+                        : ($r->sale_date ? Carbon::parse($r->sale_date)->format('d-m-Y') : '-');
                     return [
                         'id' => (int) $r->sale_id,
                         'label' => "{$r->voucher_no} ({$date})",
+                        'event_at' => $r->created_at ?: $r->sale_date,
                     ];
                 })
                 ->values()
                 ->all();
 
-            $returnHistory = DB::table('sale_return_items as sri')
+            $approvalSaleHistory = $hasSaleApprovalItemId
+                ? $saleRows->filter(fn ($r) => !empty($r->approval_item_id))->unique('sale_id')->map(function ($r) {
+                    $date = $r->created_at
+                        ? Carbon::parse($r->created_at)->format('d-m-Y h:i A')
+                        : ($r->sale_date ? Carbon::parse($r->sale_date)->format('d-m-Y') : '-');
+                    return ['id' => (int) $r->sale_id, 'label' => "{$r->voucher_no} ({$date})", 'event_at' => $r->created_at ?: $r->sale_date];
+                })->values()->all()
+                : [];
+
+            $returnRows = DB::table('sale_return_items as sri')
                 ->join('sale_returns as sr', 'sr.id', '=', 'sri.sale_return_id')
                 ->leftJoin('sale_items as si', 'si.id', '=', 'sri.sale_item_id')
                 ->where('sr.company_id', $set->company_id)
-                ->where(function ($q) use ($set, $hasSaleReturnItemsetId) {
+                ->where(function ($q) use ($set, $hasSaleReturnItemsetId, $hasSaleReturnApprovalItemId, $approvalItemIds) {
                     if ($hasSaleReturnItemsetId) {
                         $q->where('sri.itemset_id', $set->id);
                     } else {
                         $q->whereRaw('1 = 0');
                     }
                     $q->orWhere('si.itemset_id', $set->id);
+                    if ($hasSaleReturnApprovalItemId && !empty($approvalItemIds)) {
+                        $q->orWhereIn('sri.approval_item_id', $approvalItemIds);
+                    }
                 })
                 ->orderBy('sr.return_date')
                 ->orderBy('sr.id')
-                ->get(['sr.id as return_id', 'sr.return_voucher_no', 'sr.return_date'])
+                ->get(['sr.id as return_id', 'sr.return_voucher_no', 'sr.return_date', 'sr.created_at', 'sr.source_type', 'sr.sale_id', 'sri.sale_item_id', 'sri.approval_item_id'])
+                ->unique(fn ($r) => $r->return_id . ':' . ($r->sale_item_id ?: 'a' . $r->approval_item_id));
+
+            $approvalReturnHistory = $returnRows
+                ->filter(fn ($r) => !empty($r->approval_item_id) || strtolower((string) $r->source_type) === 'approval')
+                ->unique('return_id')
                 ->map(function ($r) {
-                    $date = $r->return_date ? Carbon::parse($r->return_date)->format('d-m-Y') : '-';
+                    $date = $r->created_at
+                        ? Carbon::parse($r->created_at)->format('d-m-Y h:i A')
+                        : ($r->return_date ? Carbon::parse($r->return_date)->format('d-m-Y') : '-');
                     return [
                         'id' => (int) $r->return_id,
                         'label' => "{$r->return_voucher_no} ({$date})",
+                        'event_at' => $r->created_at ?: $r->return_date,
                     ];
                 })
                 ->values()
                 ->all();
 
+            $saleReturnHistory = $returnRows
+                ->filter(fn ($r) => !empty($r->sale_item_id)
+                    || strtolower((string) $r->source_type) === 'sale'
+                    || ($r->source_type === null && empty($r->approval_item_id) && !empty($r->sale_id)))
+                ->unique('return_id')
+                ->map(function ($r) {
+                    $date = $r->created_at
+                        ? Carbon::parse($r->created_at)->format('d-m-Y h:i A')
+                        : ($r->return_date ? Carbon::parse($r->return_date)->format('d-m-Y') : '-');
+                    return ['id' => (int) $r->return_id, 'label' => "{$r->return_voucher_no} ({$date})", 'event_at' => $r->created_at ?: $r->return_date];
+                })
+                ->values()
+                ->all();
+
+            $processEvents = collect();
+            foreach ($approvalHistory as $event) {
+                $processEvents->push(['label' => 'Approval issued · '.preg_replace('/ \[.*$/', '', $event['label']), 'status' => 'Approval', 'event_at' => $event['event_at'] ?? null, 'priority' => 1]);
+            }
+            foreach ($approvalSaleHistory as $event) {
+                $processEvents->push(['label' => 'Sold from approval · '.$event['label'], 'status' => 'Sold', 'event_at' => $event['event_at'] ?? null, 'priority' => 2]);
+            }
+            foreach ($approvalReturnHistory as $event) {
+                $processEvents->push(['label' => 'Approval returned · '.$event['label'], 'status' => 'In Stock', 'event_at' => $event['event_at'] ?? null, 'priority' => 4]);
+            }
+            foreach ($saleHistory as $event) {
+                $processEvents->push(['label' => 'Sale · '.$event['label'], 'status' => 'Sold', 'event_at' => $event['event_at'] ?? null, 'priority' => 2]);
+            }
+            foreach ($saleReturnHistory as $event) {
+                $processEvents->push(['label' => 'Sale returned · '.$event['label'], 'status' => 'In Stock', 'event_at' => $event['event_at'] ?? null, 'priority' => 4]);
+            }
+
+            $latestProcess = $processEvents
+                ->filter(fn ($event) => !empty($event['event_at']))
+                ->sortBy(fn ($event) => Carbon::parse($event['event_at'])->timestamp * 10 + (int) $event['priority'])
+                ->last();
+
             $hasPendingApproval = collect($approvalHistory)
                 ->contains(fn($row) => strtolower((string) ($row['status'] ?? '')) === 'pending');
 
-            $currentStatus = 'In Stock';
-            if (!empty($returnHistory)) {
-                $currentStatus = 'Returned';
-            } elseif (!empty($saleHistory)) {
-                $currentStatus = 'Sold';
-            } elseif ($hasPendingApproval) {
-                $currentStatus = 'Approval';
-            } elseif ((int) ($set->is_sold ?? 0) === 1) {
-                $currentStatus = 'Sold';
-            } elseif (!empty($approvalHistory)) {
-                $currentStatus = 'Approval';
-            }
+            $currentStatus = $latestProcess['status'] ?? ((int) ($set->is_sold ?? 0) === 1 ? 'Sold' : ($hasPendingApproval || !empty($approvalHistory) ? 'Approval' : 'In Stock'));
+            $lastProcess = $latestProcess['label'] ?? 'Label created';
+            $lastProcessAt = $latestProcess['event_at'] ?? $set->created_at;
 
             return [
                 'company_id' => $set->company_id,
@@ -3375,8 +3568,12 @@ class ReportController extends Controller
                 'label_created_at_fmt' => $set->created_at ? Carbon::parse($set->created_at)->format('d-m-Y h:i A') : '-',
                 'label_printed_at_fmt' => $set->printed_at ? Carbon::parse($set->printed_at)->format('d-m-Y h:i A') : '-',
                 'approval_history' => $approvalHistory,
+                'approval_sale_history' => $approvalSaleHistory,
+                'approval_return_history' => $approvalReturnHistory,
                 'sale_history' => $saleHistory,
-                'return_history' => $returnHistory,
+                'sale_return_history' => $saleReturnHistory,
+                'last_process' => $lastProcess,
+                'last_process_at_fmt' => $lastProcessAt ? Carbon::parse($lastProcessAt)->format('d-m-Y h:i A') : '-',
                 'current_status' => $currentStatus,
             ];
         })->values();
@@ -3388,7 +3585,7 @@ class ReportController extends Controller
             return '<span class="text-muted">-</span>';
         }
 
-        $lines = collect($history)->map(function ($row) use ($type, $slug) {
+        $links = collect($history)->map(function ($row) use ($type, $slug) {
             $id = (int) ($row['id'] ?? 0);
             $label = (string) ($row['label'] ?? '-');
             $escapedLabel = e($label);
@@ -3412,7 +3609,10 @@ class ReportController extends Controller
             return '<a href="' . e($url) . '">' . $escapedLabel . '</a>';
         })->all();
 
-        return implode('<br>', $lines);
+        return '<div class="barcode-history-links">' . implode('', array_map(
+            fn ($link) => '<span class="barcode-history-link-item">' . $link . '</span>',
+            $links
+        )) . '</div>';
     }
 
     private function historyToText(array $history): string

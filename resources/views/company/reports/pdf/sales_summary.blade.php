@@ -18,6 +18,8 @@
             'voucher_no' => ['label' => 'Voucher No'],
             'date' => ['label' => 'Date'],
             'customer' => ['label' => 'Customer Name'],
+            'returned_qty' => ['label' => 'Returned Qty', 'total_key' => 'returned_qty', 'decimals' => 0],
+            'return_amount' => ['label' => 'Return Amount', 'total_key' => 'return_amount', 'decimals' => 2],
             'qty_pcs' => ['label' => 'Qty', 'total_key' => 'qty_pcs', 'decimals' => 0],
             'gross_weight' => ['label' => 'Gross Wt', 'total_key' => 'gross_weight', 'decimals' => 3],
             'other_weight' => ['label' => 'Other Wt', 'total_key' => 'other_weight', 'decimals' => 3],
@@ -41,6 +43,11 @@
         <div style="margin-bottom:8px;font-size:11px;"><strong>Customer:</strong> {{ $selectedCustomer->name }}</div>
         @php unset($visibleColumns['customer']); @endphp
     @endif
+    <div style="margin:0 0 8px;padding:6px;border:1px solid #333;font-size:10px;">
+        <strong>Sales total after returns:</strong> Rs {{ number_format((float)($totals['net_total'] ?? 0), 2) }}
+        &nbsp;&nbsp; <strong>Returned items:</strong> {{ (int)($totals['returned_qty'] ?? 0) }} pcs
+        &nbsp;&nbsp; <strong>Return amount:</strong> Rs {{ number_format((float)($totals['return_amount'] ?? 0), 2) }}
+    </div>
     @php
         if (isset($visibleColumns['branch'])) {
             $branchColumn = $visibleColumns['branch'];
@@ -110,6 +117,12 @@
                             @case('net_total')
                                 <td>{{ number_format((float)($r->net_total ?? 0), 2, '.', '') }}</td>
                                 @break
+                            @case('returned_qty')
+                                <td>{{ (int)($r->total_returned_qty ?? 0) }}</td>
+                                @break
+                            @case('return_amount')
+                                <td>{{ number_format((float)($r->total_return_amount ?? 0), 2, '.', '') }}</td>
+                                @break
                             @case('remarks')
                                 <td>{{ $r->remarks ?? '-' }}</td>
                                 @break
@@ -134,7 +147,7 @@
                             $value = $totals[$column['total_key']] ?? 0;
                         @endphp
                         <td style="font-weight:700;">
-                            @if(in_array($key, ['metal_amount', 'labour_amount', 'other_amount', 'net_total'], true))Rs @endif
+                            @if(in_array($key, ['metal_amount', 'labour_amount', 'other_amount', 'net_total', 'return_amount'], true))Rs @endif
                             {{ $decimals > 0 ? number_format((float)$value, $decimals, '.', '') : (int)$value }}
                         </td>
                     @else

@@ -9,6 +9,9 @@ class Company extends Model
     protected static function booted(): void
     {
         static::created(function (Company $company) {
+            if (\Illuminate\Support\Facades\Schema::hasColumn('category_people', 'is_system_default')) {
+                CategoryPerson::ensureCompanyDefaults((int) $company->id);
+            }
             if (\Illuminate\Support\Facades\Schema::hasColumn('items', 'is_system')) {
                 \App\Services\BhukoItemProvisioner::ensureForCompany((int) $company->id);
             }

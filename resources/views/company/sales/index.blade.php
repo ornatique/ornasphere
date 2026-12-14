@@ -97,7 +97,7 @@
                     <select id="customer_id" class="form-select searchable-customer-select">
                         <option value="">All Persons</option>
                         @foreach($customers as $customer)
-                            <option value="{{ $customer->id }}">{{ $customer->name }}</option>
+                            <option value="{{ $customer->id }}">{{ $customer->name }}{{ $customer->categoryPerson ? ' - '.$customer->categoryPerson->category_name : '' }}</option>
                         @endforeach
                     </select>
                 </div>

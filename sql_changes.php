@@ -373,3 +373,10 @@ SET `opening_balance_side` =
 
 ALTER TABLE `items`
     ALTER COLUMN `opening_balance_side` SET DEFAULT 'cr';
+
+ALTER TABLE `jobwork_issues`
+    ADD COLUMN `source_receive_id` BIGINT UNSIGNED NULL,
+    ADD CONSTRAINT `jobwork_issues_source_receive_id_foreign`
+        FOREIGN KEY (`source_receive_id`)
+        REFERENCES `jobwork_receives` (`id`)
+        ON DELETE RESTRICT;

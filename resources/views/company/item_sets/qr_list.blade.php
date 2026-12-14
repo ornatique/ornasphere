@@ -48,15 +48,17 @@
                 <div>
                     <strong>Total Labels:</strong> <span id="totalLabels">0</span>
                     <span class="ms-3"><strong>Selected QR:</strong> <span id="selectedLabels">0</span></span>
+                    <small class="text-muted d-block">Newly unprinted labels are selected by default. Use “Select all filtered” to include every matching label across pages.</small>
                 </div>
-                <div class="d-flex gap-2 align-items-center">
-                    <div>
+                <div class="label-print-toolbar d-flex gap-2 align-items-end justify-content-end">
+                    <div class="label-format-control">
                         <label class="mb-0 me-1">Label Format</label>
                         <select id="label_format" class="form-select searchable-label-print-select">
                             <option value="compact" selected>Compact (Default)</option>
                             <option value="double_barcode">Two Barcode + Name/Gross</option>
                             <option value="double_barcode_price">Two Barcode + Name/Sale Price</option>
                             <option value="double_details">50%-50% QR + Details</option>
+                            <option value="roll_barcode">Roll Barcode (80 × 18 mm)</option>
                         </select>
                     </div>
                     <div>
@@ -71,8 +73,8 @@
                 <table class="table table-bordered table-striped" id="labelListTable">
                     <thead>
                         <tr>
-                            <th width="50">
-                                <input type="checkbox" id="selectAll">
+                            <th>
+                                <label class="mb-0" for="selectAll"><input type="checkbox" id="selectAll" title="Select all filtered labels across pages"> Select all filtered</label>
                             </th>
                             <th>Item</th>
                             <th>Label Code</th>
@@ -98,6 +100,34 @@
 
 @push('styles')
 <style>
+    .label-print-toolbar {
+        position: relative;
+        z-index: 20;
+        flex-wrap: wrap;
+    }
+
+    .label-format-control {
+        width: 270px;
+        min-width: 270px;
+    }
+
+    .label-format-control .select2-container {
+        width: 100% !important;
+    }
+
+    .select2-container--open {
+        z-index: 10050;
+    }
+
+    .select2-container--open .select2-dropdown {
+        min-width: 270px;
+    }
+
+    .select2-results__option {
+        white-space: normal;
+        line-height: 1.4;
+    }
+
     #labelListTable td:first-child,
     #labelListTable th:first-child {
         cursor: pointer;
@@ -118,6 +148,7 @@
 <script>
 let selectedIds = new Set();
 let autoSelectDefaultsPending = true;
+let selectionRevision = 0;
 const printPreviewPostUrl = "{{ \Illuminate\Support\Facades\Route::has('company.item_sets.printPreview.post') ? route('company.item_sets.printPreview.post', $company->slug) : route('company.item_sets.printPdf.post', $company->slug) }}";
 
 if (window.jQuery && $.fn.select2) {
@@ -130,7 +161,8 @@ if (window.jQuery && $.fn.select2) {
 
     $('#label_format').select2({
         theme: 'bootstrap4',
-        width: '220px',
+        width: '270px',
+        dropdownAutoWidth: true,
         minimumResultsForSearch: 0
     });
 }
@@ -177,10 +209,13 @@ const table = $('#labelListTable').DataTable({
     order: [[8, 'desc']],
     drawCallback: function(settings) {
         $('#totalLabels').text(settings.json ? settings.json.recordsFiltered : 0);
-        bindSelectionState();
-        if (autoSelectDefaultsPending) {
+        const seedVisibleDefaults = autoSelectDefaultsPending;
+        bindSelectionState(seedVisibleDefaults);
+        if (seedVisibleDefaults) {
             autoSelectDefaultsPending = false;
+            const requestRevision = selectionRevision;
             fetchAllFilteredIds(true).then(function (response) {
+                if (requestRevision !== selectionRevision) return;
                 const ids = Array.isArray(response.ids) ? response.ids : [];
                 selectedIds = new Set(ids.map(String));
                 bindSelectionState();
@@ -191,15 +226,14 @@ const table = $('#labelListTable').DataTable({
     }
 });
 
-function bindSelectionState() {
-    $('.qrCheckbox').each(function () {
-        const id = $(this).val();
-        const defaultChecked = String($(this).data('default-checked')) === '1';
-
-        if (defaultChecked) {
-            selectedIds.add(id);
-        }
-    });
+function bindSelectionState(seedVisibleDefaults = false) {
+    if (seedVisibleDefaults) {
+        $('.qrCheckbox').each(function () {
+            if (String($(this).data('default-checked')) === '1') {
+                selectedIds.add(String($(this).val()));
+            }
+        });
+    }
 
     $('.qrCheckbox').each(function () {
         const id = $(this).val();
@@ -212,6 +246,7 @@ function bindSelectionState() {
 }
 
 $('#btnShow').on('click', function () {
+    selectionRevision++;
     selectedIds.clear();
     autoSelectDefaultsPending = true;
     table.ajax.reload();
@@ -219,10 +254,12 @@ $('#btnShow').on('click', function () {
 
 $('#selectAll').on('change', async function () {
     const checked = this.checked;
+    const requestRevision = ++selectionRevision;
 
     if (checked) {
         try {
             const response = await fetchAllFilteredIds();
+            if (requestRevision !== selectionRevision) return;
             const ids = Array.isArray(response.ids) ? response.ids : [];
             selectedIds = new Set(ids.map(String));
             $('.qrCheckbox').prop('checked', true);
@@ -234,12 +271,14 @@ $('#selectAll').on('change', async function () {
         return;
     }
 
+    if (requestRevision !== selectionRevision) return;
     selectedIds.clear();
     $('.qrCheckbox').prop('checked', false);
     updateSelectedCount();
 });
 
 $(document).on('change', '.qrCheckbox', function () {
+    selectionRevision++;
     const id = $(this).val();
     if (this.checked) selectedIds.add(id);
     else selectedIds.delete(id);
@@ -266,9 +305,14 @@ function printSelected() {
         return;
     }
 
+    const selectedFormat = $('#label_format').val() || 'compact';
+    const isRollBarcode = selectedFormat === 'roll_barcode';
+
     const form = $('<form>', {
         method: 'POST',
-        action: printPreviewPostUrl,
+        action: isRollBarcode
+            ? "{{ route('company.item_sets.roll-print.print', $company->slug) }}"
+            : printPreviewPostUrl,
         target: '_blank'
     });
 
@@ -280,10 +324,20 @@ function printSelected() {
         name: '_token',
         value: "{{ csrf_token() }}"
     }));
+    if (isRollBarcode) {
+        form.append($('<input>', {type:'hidden', name:'scope', value:'selected'}));
+        ids.forEach(function (id) {
+            form.append($('<input>', {type:'hidden', name:'ids[]', value:id}));
+        });
+        $('body').append(form);
+        form.trigger('submit');
+        setTimeout(function () { form.remove(); }, 1500);
+        return;
+    }
     form.append($('<input>', {
         type: 'hidden',
         name: 'label_format',
-        value: $('#label_format').val() || 'compact'
+        value: selectedFormat
     }));
     const startPosition = Math.min(22, Math.max(1, parseInt($('#start_position').val(), 10) || 1));
     form.append($('<input>', {

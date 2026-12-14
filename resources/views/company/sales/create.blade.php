@@ -53,7 +53,7 @@
                         <select name="customer_id" class="form-select sale-customer-search-select" id="customerSelect" required>
                             <option value="">Select Customer</option>
                             @foreach($customers as $customer)
-                            <option value="{{ $customer->id }}" {{ (!empty($sale) && (int) $sale->customer_id === (int) $customer->id) ? 'selected' : '' }}>{{ $customer->name }}</option>
+                            <option value="{{ $customer->id }}" {{ (!empty($sale) && (int) $sale->customer_id === (int) $customer->id) ? 'selected' : '' }}>{{ $customer->name }}{{ $customer->categoryPerson ? ' - '.$customer->categoryPerson->category_name : '' }}</option>
                             @endforeach
                         </select>
                     </div>
@@ -64,7 +64,7 @@
                             <option value="">Select Approval Person</option>
                             @foreach($customers as $customer)
                             <option value="{{ $customer->id }}">
-                                {{ $customer->name }}{{ !empty($customer->city) ? ' - '.$customer->city : '' }}
+                                {{ $customer->name }}{{ $customer->categoryPerson ? ' - '.$customer->categoryPerson->category_name : '' }}{{ !empty($customer->city) ? ' - '.$customer->city : '' }}
                             </option>
                             @endforeach
                         </select>

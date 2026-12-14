@@ -124,7 +124,7 @@ class SaleReturnController extends Controller
         }
 
         $customers = Customer::whereIn('company_id', $companies->keys())
-            ->saleParties()
+            ->with('categoryPerson')
             ->where('is_active', 1)
             ->orderBy('name')
             ->get();
@@ -249,7 +249,7 @@ class SaleReturnController extends Controller
         $company = Company::where('slug', $slug)->firstOrFail();
 
         $customers = Customer::where('company_id', $company->id)
-            ->saleParties()
+            ->with('categoryPerson')
             ->where('is_active', 1)
             ->orderBy('name')
             ->get();
@@ -323,6 +323,10 @@ class SaleReturnController extends Controller
             ->where('company_id', $company->id)
             ->findOrFail($returnId);
 
+        if ($return->source_type === null && $return->sale_id) {
+            $return->source_type = 'sale';
+        }
+
         $pdf = Pdf::loadView(
             'company.returns.return_pdf',
             compact('company', 'return')
@@ -346,6 +350,17 @@ class SaleReturnController extends Controller
     {
         $company = Company::where('slug', $slug)->firstOrFail();
         $returnId = (int) Crypt::decryptString($encryptedReturnId);
+
+        // The edit screen below is for approval returns. Sales and mixed
+        // returns use sale items and must open their voucher instead of being
+        // forced through the approval-item editor.
+        $returnHeader = SaleReturn::where('company_id', $company->id)
+            ->whereKey($returnId)
+            ->firstOrFail(['id', 'source_type', 'sale_id']);
+        if (in_array($returnHeader->source_type, ['sale', 'mixed'], true)
+            || ($returnHeader->source_type === null && $returnHeader->sale_id)) {
+            return $this->pdf($slug, $encryptedReturnId);
+        }
 
         $return = SaleReturn::with([
             'sale.customer',

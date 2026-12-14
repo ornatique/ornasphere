@@ -62,7 +62,6 @@ class JobworkRawStock
             ->join('items as item', 'item.id', '=', 'ri.item_id')
             ->where('r.company_id', $companyId)->where('r.receive_type', 'direct')
             ->whereNull('r.jobwork_issue_id')->where('item.company_id', $companyId)
-            ->whereRaw("LOWER(item.jobwork_item_type) = 'raw'")
             ->selectRaw("'direct' as source_type, ri.id as source_item_id, ri.item_id, item.item_name, r.customer_id, r.receive_date as voucher_date, ri.receive_net_wt as net_weight");
 
         return DB::query()->fromSub($advance->unionAll($direct), 'lots')
@@ -96,7 +95,20 @@ class JobworkRawStock
 
     public function guardIssueUpdate(JobworkIssue $issue, array $data, bool $allowAdminWeightChanges = false): ?array
     {
-        if (!DB::table('jobwork_receives')->where('jobwork_issue_id', $issue->id)->exists()) return null;
+        // Opening the receive screen creates an empty header. Only posted
+        // receipt quantities should prevent changing the issue's source.
+        $hasPostedReceipt = DB::table('jobwork_receive_items as received')
+            ->join('jobwork_receives as receipt', 'receipt.id', '=', 'received.jobwork_receive_id')
+            ->where('receipt.company_id', $issue->company_id)
+            ->where('receipt.jobwork_issue_id', $issue->id)
+            ->where(function ($query) {
+                $query->where('received.receive_net_wt', '>', 0.0005)
+                    ->orWhere('received.receive_qty_pcs', '>', 0);
+            })->exists();
+        if (!$hasPostedReceipt) return null;
+        if ((int) ($issue->source_receive_id ?? 0) !== (int) ($data['source_receive_id'] ?? 0)) {
+            throw ValidationException::withMessages(['source_receive_id' => 'The source receipt cannot change after a Jobwork Receive is recorded.']);
+        }
         if ((string) ($issue->casting_voucher_id ?? '') !== (string) ($data['casting_voucher_id'] ?? '')) {
             throw ValidationException::withMessages(['casting_voucher_id' => 'The casting source voucher cannot be changed after a Jobwork Receive has been recorded.']);
         }
@@ -148,9 +160,19 @@ class JobworkRawStock
     public function syncIssue(JobworkIssue $issue, bool $allowShortage = false, ?array $existingIds = null): array
     {
         $shortages = [];
+        if ($issue->source_receive_id) {
+            $personId = DB::table('job_workers')->where('company_id', $issue->company_id)->where('id', $issue->job_worker_id)->value('person_id');
+            $valid = DB::table('jobwork_receives')->where('company_id', $issue->company_id)
+                ->where('id', $issue->source_receive_id)->where('customer_id', $personId)
+                ->where('receive_type', 'direct')->whereNull('jobwork_issue_id')
+                ->whereDate('receive_date', '<=', $issue->jobwork_date)->exists();
+            if (!$personId || !$valid) {
+                throw ValidationException::withMessages(['source_receive_id' => 'Select a receipt belonging to this worker’s linked person, dated on or before the issue.']);
+            }
+        }
         // Caller holds the company lock in the voucher transaction.
         foreach ($issue->items()->with('item')->get() as $line) {
-            if (strtolower((string) $line->item?->jobwork_item_type) !== 'raw') continue;
+            if (strtolower((string) $line->item?->jobwork_item_type) !== 'raw' && !$issue->source_receive_id) continue;
             $net = (float) $line->net_wt;
             $gross = (float) $line->gross_wt;
             $other = (float) $line->other_wt;
@@ -160,16 +182,21 @@ class JobworkRawStock
         }
         if ($existingIds === null) DB::table('jobwork_raw_stock_allocations')->where('jobwork_issue_id', $issue->id)->delete();
         $rows = $issue->items()->when($existingIds !== null, fn($q) => $q->whereNotIn('jobwork_issue_items.id', $existingIds))->join('items', 'items.id', '=', 'jobwork_issue_items.item_id')
-            ->where('items.company_id', $issue->company_id)->whereRaw("LOWER(items.jobwork_item_type) = 'raw'")
+            ->where('items.company_id', $issue->company_id)->when(!$issue->source_receive_id, fn ($q) => $q->whereRaw("LOWER(items.jobwork_item_type) = 'raw'"))
             ->selectRaw('items.id as item_id, items.item_name, SUM(jobwork_issue_items.net_wt) as required_net')
             ->groupBy('items.id', 'items.item_name')->get();
         foreach ($rows as $row) {
             $needed = round((float) $row->required_net, 3);
+            // Receipts belong to the linked person, never to a matching name.
+            $personId = DB::table('job_workers')->where('company_id', $issue->company_id)
+                ->where('id', $issue->job_worker_id)->value('person_id');
             $lots = $this->receipts((int) $issue->company_id)->where('lots.item_id', $row->item_id)
+                ->when($issue->source_receive_id, fn ($query) => $query->where('lots.source_type', 'direct')->whereIn('lots.source_item_id', DB::table('jobwork_receive_items')->where('jobwork_receive_id', $issue->source_receive_id)->select('id')))
+                ->when($personId, fn ($query) => $query->where('lots.customer_id', $personId), fn ($query) => $query->whereRaw('1 = 0'))
                 ->whereDate('lots.voucher_date', '<=', $issue->jobwork_date)->orderBy('lots.voucher_date')->orderBy('lots.source_item_id')->get();
             $available = round($lots->sum('available_net'), 3);
             if ($needed > $available + 0.0005) {
-                if ($allowShortage) {
+                if ($allowShortage && !$issue->source_receive_id) {
                     // Allocate existing stock and record any uncovered weight as stock debt.
                     $shortages[] = ['item_id' => (int) $row->item_id, 'item_name' => $row->item_name,
                         'required_net_wt' => $needed, 'available_net_wt' => max(0, $available),

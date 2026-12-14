@@ -58,7 +58,7 @@
         <div class="company-name">{{ $companyName }}</div>
         @endif
     </div>
-    <div class="sheet-title">{{ $return->source_type === 'sale' ? 'Sales Return' : 'Approval Return' }}</div>
+    <div class="sheet-title">{{ $return->source_type === 'sale' ? 'Sales Return' : ($return->source_type === 'mixed' ? 'Sales / Approval Return' : 'Approval Return') }}</div>
 
     <table class="meta">
         <tr>

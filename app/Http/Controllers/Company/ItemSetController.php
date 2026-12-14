@@ -791,19 +791,22 @@ class ItemSetController extends Controller
         $requestedCount = count($ids);
         $loadedCount = $itemSets->count();
 
-        ItemSet::whereIn('company_id', $companies->keys())
-            ->whereIn('id', $itemSets->pluck('id'))
-            ->whereNull('printed_at')
-            ->update([
-                'is_printed' => 1,
-                'printed_at' => now(),
-            ]);
+        $printAction = (string) $request->input('print_action', 'stream');
+        if ($printAction !== 'preview') {
+            ItemSet::whereIn('company_id', $companies->keys())
+                ->whereIn('id', $itemSets->pluck('id'))
+                ->whereNull('printed_at')
+                ->update([
+                    'is_printed' => 1,
+                    'printed_at' => now(),
+                ]);
 
-        $itemSets->each(function ($set) {
-            $set->is_printed = 1;
-            // Keep original first printed date on reprint.
-            $set->printed_at = $set->printed_at ?? now();
-        });
+            $itemSets->each(function ($set) {
+                $set->is_printed = 1;
+                // Keep original first printed date on reprint.
+                $set->printed_at = $set->printed_at ?? now();
+            });
+        }
 
         $writer = new PngWriter();
 
@@ -839,7 +842,6 @@ class ItemSetController extends Controller
             $pdfBuilder->setPaper([0, 0, 311.81, 550.11]);
         }
 
-        $printAction = (string) $request->input('print_action', 'stream');
         if ($printAction === 'download') {
             return $pdfBuilder->download('label-print.pdf');
         }

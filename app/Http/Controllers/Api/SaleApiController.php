@@ -45,7 +45,6 @@ class SaleApiController extends Controller
             ->withSum('saleItems as total_labour_amount', 'labour_amount')
             ->withSum('saleItems as total_other_amount', 'other_amount')
             ->where('company_id', $companyId)
-            ->whereHas('customer', fn($customer) => $customer->saleParties())
             ->when($request->filled('from_date'), fn ($q) => $q->whereDate('sale_date','>=',$request->from_date))
             ->when($request->filled('to_date'), fn ($q) => $q->whereDate('sale_date','<=',$request->to_date))
             ->when($request->filled('customer_id'), fn ($q) => $q->where('customer_id',$request->customer_id))
@@ -153,7 +152,6 @@ class SaleApiController extends Controller
             ->withSum('saleItems as sum_labour_amount', 'labour_amount')
             ->withSum('saleItems as sum_other_amount', 'other_amount')
             ->where('company_id', $companyId)
-            ->whereHas('customer', fn($customer) => $customer->saleParties())
             ->whereBetween('sale_date', [
                 Carbon::parse($fromDate)->startOfDay(),
                 Carbon::parse($toDate)->endOfDay(),
@@ -201,9 +199,8 @@ class SaleApiController extends Controller
             ->groupBy('customer_id')
             ->map(fn ($sales) => $sales->sum(fn (Sale $sale) => max(0, (float) ($sale->net_total ?? 0) - $sale->appliedReceivedAmount())));
 
-        $customers = Customer::where('company_id', $companyId)
+        $customers = Customer::with('categoryPerson')->where('company_id', $companyId)
             ->where('is_active', 1)
-            ->saleParties()
             ->orderBy('name')
             ->get()
             ->map(function ($customer) use ($companyId, $pendingByCustomer) {
@@ -216,6 +213,10 @@ class SaleApiController extends Controller
                 $openingBalance = app(\App\Services\PersonOpeningBalance::class)->read($customer);
 
                 $row = $customer->toArray();
+                $categoryName = trim((string) optional($customer->categoryPerson)->category_name);
+                $row['category_person_name'] = $categoryName !== '' ? $categoryName : null;
+                $row['category_name'] = $row['category_person_name'];
+                $row['display_name'] = $customer->name . ($categoryName !== '' ? ' - ' . $categoryName : '');
                 $row['advance'] = [
                     'cash' => $this->formatAdvanceBalance($cash, 2, 'Advance Cash Balance'),
                     'opening_balance' => $openingBalance,
@@ -1210,7 +1211,6 @@ class SaleApiController extends Controller
 
             $customerExists = Customer::where('company_id', \App\Services\CompanyBranches::apiManagementCompanyId(request()))
                 ->where('id', (int) $request->customer_id)
-                ->saleParties()
                 ->exists();
             if (!$customerExists) {
                 return response()->json([
@@ -1771,7 +1771,6 @@ class SaleApiController extends Controller
 
         $customerExists = Customer::where('company_id', $companyId)
             ->where('id', $customerId)
-            ->saleParties()
             ->exists();
         if (!$customerExists) {
             return response()->json([

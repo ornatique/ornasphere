@@ -79,7 +79,7 @@ class JobworkReceiveController extends Controller
                 'receive_date' => $validated['receive_date'],
                 'job_worker_id' => null,
                 'customer_id' => $validated['customer_id'],
-                'production_step_id' => null,
+                'production_step_id' => $validated['production_step_id'] ?? null,
                 'receive_type' => 'direct',
                 'remarks' => $validated['remarks'] ?? null,
                 'created_by' => auth()->id(),
@@ -94,7 +94,7 @@ class JobworkReceiveController extends Controller
 
         return redirect()
             ->route('company.jobwork-receive.index', $company->slug)
-            ->with('success', 'Direct Jobwork Receive created successfully');
+            ->with('success', 'Jobwork Receive created successfully');
     }
 
     public function createDirect(string $slug)
@@ -148,7 +148,7 @@ class JobworkReceiveController extends Controller
                 'receive_date' => $validated['receive_date'],
                 'job_worker_id' => null,
                 'customer_id' => $validated['customer_id'],
-                'production_step_id' => null,
+                'production_step_id' => $validated['production_step_id'] ?? null,
                 'remarks' => $validated['remarks'] ?? null,
                 'updated_by' => auth()->id(),
                 'modified_count' => ((int) $receive->modified_count) + 1,
@@ -159,7 +159,7 @@ class JobworkReceiveController extends Controller
 
         return redirect()
             ->route('company.jobwork-receive.index', $company->slug)
-            ->with('success', 'Direct Jobwork Receive updated successfully');
+            ->with('success', 'Jobwork Receive updated successfully');
     }
 
     public function directPdf(string $slug, string $encryptedId)
@@ -186,7 +186,7 @@ class JobworkReceiveController extends Controller
 
         return redirect()
             ->route('company.jobwork-receive.index', $company->slug)
-            ->with('success', 'Direct Jobwork Receive deleted successfully');
+            ->with('success', 'Jobwork Receive deleted successfully');
     }
 
     public function show(string $slug, string $encryptedId)
@@ -298,6 +298,26 @@ class JobworkReceiveController extends Controller
         return JobworkIssue::query()
             ->when($request->filled('issue_id'), fn ($q) => $q->whereKey($request->integer('issue_id')))
             ->where('company_id', $company->id)
+            // Issues settling an earlier receipt must not appear as a new
+            // pending receipt. Keep actual recorded returns accessible.
+            ->where(function ($query) {
+                $query->where(function ($unlinked) {
+                    $unlinked->whereNull('source_receive_id')
+                        ->whereNotExists(function ($allocations) {
+                            $allocations->selectRaw('1')
+                                ->from('jobwork_raw_stock_allocations as receipt_allocation')
+                                ->whereColumn('receipt_allocation.jobwork_issue_id', 'jobwork_issues.id')
+                                ->whereColumn('receipt_allocation.company_id', 'jobwork_issues.company_id')
+                                ->whereNotNull('receipt_allocation.direct_receive_item_id')
+                                ->where('receipt_allocation.net_weight', '>', 0.0005);
+                        });
+                })->orWhereHas('receive.items', function ($items) {
+                    $items->where(function ($received) {
+                        $received->where('receive_net_wt', '>', 0.0005)
+                            ->orWhere('receive_qty_pcs', '>', 0);
+                    });
+                });
+            })
             ->whereHas('items')
             ->with([
                 'jobWorker:id,name',
@@ -483,7 +503,7 @@ class JobworkReceiveController extends Controller
         $deleteUrl = route('company.jobwork-receive.direct.destroy', [$company->slug, $id]);
         $receiveWt = (float) ($row->receive_net_wt_sum ?? 0);
         $voucherNo = $row->receive_no ?: 'Direct-' . $row->id;
-        $deleteForm = '<form method="POST" action="' . $deleteUrl . '" style="display:inline" onsubmit="return confirm(\'Delete this direct receive voucher?\')">'
+        $deleteForm = '<form method="POST" action="' . $deleteUrl . '" style="display:inline" onsubmit="return confirm(\'Delete this jobwork receive voucher?\')">'
             . csrf_field()
             . method_field('DELETE')
             . '<button type="submit" class="btn btn-sm btn-danger">Delete</button>'
@@ -497,7 +517,7 @@ class JobworkReceiveController extends Controller
             'issue_net_wt_sum' => '0.000',
             'receive_net_wt_sum' => number_format($receiveWt, 3, '.', ''),
             'pending_net_wt' => '0.000',
-            'status' => '<span class="badge bg-info">Direct</span>',
+            'status' => '<span class="badge bg-info">Received</span>',
             'action' => '<div class="d-flex flex-wrap gap-1 align-items-center"><a href="' . $editUrl . '" class="btn btn-sm btn-primary">Edit</a><a href="' . $pdfUrl . '" class="btn btn-sm btn-success">PDF</a>' . $deleteForm . '</div>',
             'sort_at' => optional($row->created_at)->timestamp ?? 0,
         ];

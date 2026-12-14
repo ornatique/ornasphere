@@ -7,6 +7,7 @@ use Illuminate\Database\Eloquent\Model;
 class JobworkIssue extends Model
 {
     protected $fillable = [
+        'source_receive_id',
         'company_id',
         'voucher_no',
         'jobwork_date',
@@ -32,6 +33,11 @@ class JobworkIssue extends Model
     public function company()
     {
         return $this->belongsTo(Company::class);
+    }
+
+    public function sourceReceive()
+    {
+        return $this->belongsTo(JobworkReceive::class, 'source_receive_id');
     }
 
     public function jobWorker()

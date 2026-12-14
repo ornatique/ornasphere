@@ -1404,3 +1404,6 @@ Route::get('/vouchers/approval/{id}', [\App\Http\Controllers\ApprovalQrControlle
 Route::get('/vouchers/approval/{id}/qr.png', [\App\Http\Controllers\ApprovalQrController::class, 'image'])->whereNumber('id')->middleware('signed')->name('voucher.approval.image');
 
 Route::get('/vouchers/{type}/{id}', [\App\Http\Controllers\VoucherScanController::class, 'scan'])->whereIn('type', ['sale', 'sale-return', 'jobwork-issue', 'jobwork-receive', 'casting', 'casting-metal-issue', 'tree-cutting-receive', 'tree-cutting-issue'])->whereNumber('id')->middleware('signed')->name('voucher.scan');
+
+// Separate thermal roll barcode printing workflow.
+require __DIR__ . '/company_roll_barcode_print.php';

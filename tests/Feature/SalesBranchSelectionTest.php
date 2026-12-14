@@ -8,9 +8,7 @@ class SalesBranchSelectionTest extends ApiItemReceiptTest
     protected function setUp(): void
     {
         parent::setUp();
-        DB::statement('ALTER TABLE companies ADD COLUMN slug text');
         DB::statement('ALTER TABLE companies ADD COLUMN parent_company_id integer');
-        DB::statement('ALTER TABLE companies ADD COLUMN status integer');
         DB::table('companies')->where('id',1)->update(['slug'=>'main','status'=>1]);
         foreach ([2=>1,3=>null] as $id=>$parent) DB::table('companies')->insert(['id'=>$id,'name'=>'Branch '.$id,'slug'=>'branch-'.$id,'parent_company_id'=>$parent,'status'=>1]);
     }

@@ -172,6 +172,17 @@
 
   @stack('styles')
 
+  <style>
+    /* Small horizontally-scrollable DataTables should fill the viewport; wide ones keep their measured width. */
+    .dataTables_wrapper .dataTables_scrollHeadInner {
+      min-width: 100%;
+    }
+
+    .dataTables_wrapper .dataTables_scrollHeadInner > table.dataTable,
+    .dataTables_wrapper .dataTables_scrollBody > table.dataTable {
+      min-width: 100%;
+    }
+  </style>
 
 </head>
 
@@ -257,6 +268,12 @@
   <script src="{{ asset('celestial/assets/vendors/js/vendor.bundle.base.js') }}"></script>
   <script src="https://cdn.datatables.net/1.13.6/js/jquery.dataTables.min.js"></script>
   <script src="https://cdn.datatables.net/1.13.6/js/dataTables.bootstrap5.min.js"></script>
+  <script>
+    // Keep DataTables controls (search, pagination, length) outside the horizontal table scroller.
+    if (window.jQuery && jQuery.fn.dataTable) {
+      jQuery.extend(jQuery.fn.dataTable.defaults, { scrollX: true });
+    }
+  </script>
 
   <!-- endinject -->
   <!-- Plugin js for this page-->

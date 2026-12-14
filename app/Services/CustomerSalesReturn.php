@@ -2,7 +2,7 @@
 
 namespace App\Services;
 
-use App\Models\{Customer, Sale, SaleItem, SaleReturn, SaleReturnItem, ItemSet, CustomerAdvanceLedger};
+use App\Models\{Customer, Sale, SaleItem, SaleReturn, SaleReturnItem, ItemSet};
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Validation\ValidationException;
@@ -44,7 +44,10 @@ class CustomerSalesReturn
                     // Older installations resolve the label through sale_item_id instead.
                     if ($hasItemsetId) $returnItem['itemset_id'] = $set->id;
                     SaleReturnItem::create($returnItem);
-                    $set->update(['is_sold'=>0]);
+                    // Restore the label's available quantity as well as its sold flag.
+                    // Sale search treats available_quantity as authoritative, so only
+                    // clearing is_sold leaves fully-sold labels hidden from stock.
+                    BatchInventory::restore($set, max(1, (int) ($item->qty ?? 1)));
                     $cash += $value;
                 }
                 if ($group->count() === $remaining->count()) {
@@ -53,37 +56,12 @@ class CustomerSalesReturn
                     $last->update(['return_amount'=>round($last->return_amount + $difference, 2)]);
                     $cash = $payable;
                 }
-                $paid = (float)$sale->received_amount - (float)$sale->paid_amount;
-                $credit = max(0, $paid - ($payable - $cash)) - max(0, $paid - $payable);
-                $sale->update(['net_total'=>max(0, round($payable - $cash, 2))]);
-                if ($credit > 0) $this->ledger($return, $customerId, $date, $userId, ['cash_in'=>round($credit, 2), 'remarks'=>'Cash credit from '.$sale->voucher_no.'; no cash refund paid']);
-                $adjustments = CustomerAdvanceLedger::where('company_id',$companyId)->where('customer_id',$customerId)
-                    ->where('reference_type','sale')->where('reference_id',$saleId)->where('entry_type','purchase_adjust_metal')->get();
-                foreach ($adjustments->groupBy('metal_type') as $type => $entries) {
-                    $eligible = $all->filter(fn ($i) => $this->metal($i) === $type);
-                    $fine = (float)$eligible->sum('fine_weight');
-                    $returnedFine = (float)$group->filter(fn ($i) => $this->metal($i) === $type)->sum('fine_weight');
-                    $creditFine = $fine > 0 ? round(min(1, (float)$entries->sum('metal_out') / $fine) * $returnedFine, 3) : 0;
-                    if ($creditFine > 0) $this->ledger($return, $customerId, $date, $userId, ['metal_type'=>$type, 'metal_in'=>$creditFine, 'remarks'=>'Fine metal reversal for '.$sale->voucher_no]);
-                }
+                app(SaleSettlement::class)->syncAfterReturns($sale->fresh(), (int) $return->id, $userId);
                 $total += $cash;
             }
             $return->update(['return_total'=>round($total, 2)]);
             return $return;
         });
-    }
-
-    private function metal(SaleItem $item): string
-    {
-        $metal = strtolower((string)($item->itemset?->item?->metal ?? $item->product?->metal));
-        return str_contains($metal, 'gold') ? 'gold' : (str_contains($metal, 'silver') ? 'silver' : 'other');
-    }
-
-    private function ledger(SaleReturn $return, int $customerId, string $date, ?int $userId, array $values): void
-    {
-        CustomerAdvanceLedger::create(array_merge(['company_id'=>$return->company_id, 'customer_id'=>$customerId,
-            'entry_date'=>$date, 'entry_type'=>'sales_return', 'cash_in'=>0, 'cash_out'=>0, 'metal_in'=>0, 'metal_out'=>0,
-            'reference_type'=>'sale_return', 'reference_id'=>$return->id, 'created_by'=>$userId], $values));
     }
 
     private function fail(string $message): never

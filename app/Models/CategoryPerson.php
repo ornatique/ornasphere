@@ -38,6 +38,7 @@ class CategoryPerson extends Model
             self::DEFAULT_CUSTOMER,
             self::DEFAULT_WORKER,
             self::DEFAULT_SUPPLIER,
+            'Supplier',
         ];
     }
 
@@ -46,7 +47,7 @@ class CategoryPerson extends Model
         if (\App\Services\CompanyArchiveGate::readOnlyRequest()) return;
         foreach (self::systemDefaultNames() as $categoryName) {
             $category = self::where('company_id', $companyId)
-                ->whereIn(DB::raw('LOWER(TRIM(category_name))'), $categoryName === self::DEFAULT_SUPPLIER ? ['bullion', 'supplier'] : [strtolower($categoryName)])
+                ->where(DB::raw('LOWER(TRIM(category_name))'), strtolower($categoryName))
                 ->first();
 
             if ($category) {

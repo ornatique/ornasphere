@@ -28,7 +28,7 @@ class ApprovalController extends Controller
         $companies = \App\Services\CompanyBranches::managementSelection($request, $company);
 
         $customers = Customer::whereIn('company_id', $companies->keys())
-            ->saleParties()
+            ->with('categoryPerson')
             ->where('is_active', 1)
             ->orderBy('name')
             ->get();
@@ -91,9 +91,6 @@ class ApprovalController extends Controller
                         'items as active_item_amount' => $pendingItemFilter,
                     ], 'total_amount')
                     ->whereIn('company_id', $companies->keys())
-                    ->whereHas('customer', function ($customer) {
-                        $customer->saleParties();
-                    })
                     ->orderByDesc('approval_date')
                     ->orderByDesc('id');
 
@@ -217,9 +214,6 @@ class ApprovalController extends Controller
                 ->whereIn('approval_headers.company_id', $companies->keys())
                 ->where(function ($availableQuery) {
                     $this->filterApprovalItemsWithAvailableQuantity($availableQuery);
-                })
-                ->whereHas('approval.customer', function ($customer) {
-                    $customer->saleParties();
                 })
                 ->select('approval_items.*')
                 ->orderByDesc('approval_headers.approval_date')
@@ -365,7 +359,6 @@ class ApprovalController extends Controller
 
         abort_unless(
             Customer::where('company_id', $companyId)
-                ->saleParties()
                 ->whereKey($customerId)
                 ->exists(),
             404
@@ -379,7 +372,7 @@ class ApprovalController extends Controller
         $company = Company::whereSlug($slug)->firstOrFail();
 
         $customers = Customer::where('company_id', $company->id)
-            ->saleParties()
+            ->with('categoryPerson')
             ->where('is_active', 1)
             ->orderBy('name')
             ->get();
@@ -412,7 +405,7 @@ class ApprovalController extends Controller
         }
 
         $customers = Customer::where('company_id', $company->id)
-            ->saleParties()
+            ->with('categoryPerson')
             ->where('is_active', 1)
             ->orderBy('name')
             ->get();
@@ -620,7 +613,7 @@ class ApprovalController extends Controller
             ]);
 
             $customerExists = Customer::where('company_id', $company->id)
-                ->saleParties()
+                ->where('is_active', 1)
                 ->where('id', (int) $request->customer_id)
                 ->exists();
             if (!$customerExists) {
@@ -741,7 +734,7 @@ class ApprovalController extends Controller
             ]);
 
             $customerExists = Customer::where('company_id', $company->id)
-                ->saleParties()
+                ->where('is_active', 1)
                 ->where('id', (int) $request->customer_id)
                 ->exists();
             if (!$customerExists) {
@@ -1180,9 +1173,6 @@ class ApprovalController extends Controller
 
         $approvals = ApprovalHeader::with('customer')
             ->where('company_id', $company->id)
-            ->whereHas('customer', function ($customer) {
-                $customer->saleParties();
-            })
             ->latest()
             ->get();
 

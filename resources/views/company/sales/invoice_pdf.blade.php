@@ -293,6 +293,37 @@
         $grandTotalType = $cashPayable >= 0 ? 'DR' : 'CR';
         $hasMetalRateCharge = $sumMetalRate > 0.000001 || $sumMetalAmount > 0.000001;
         $fineDebit = (float) $sale->saleItems->filter(fn($line)=>(float)($line->metal_rate ?? 0) <= 0)->sum('fine_weight');
+        $adjustments = $settlementAdjustments ?? app(\App\Services\SaleSettlement::class)->adjustmentSummary($sale);
+        $actualFineAdjusted = (float) ($adjustments['gold'] ?? 0) + (float) ($adjustments['silver'] ?? 0) + (float) ($adjustments['other'] ?? 0);
+        // The ledger summary is the post-sale balance. Add this sale's ledger outflow
+        // back to it to show what was available immediately before this sale.
+        $settlementRows = [];
+        $cashAfterSale = (float) ($advanceSummary['cash'] ?? 0);
+        $cashBeforeSale = $cashAfterSale + $cashAdvanceApplied;
+        $cashSaleDebit = max(0, $pendingRaw);
+        if (abs($cashBeforeSale) > 0.000001 || $cashAdvanceApplied > 0.000001 || $cashSaleDebit > 0.000001 || abs($cashAfterSale) > 0.000001) {
+            $settlementRows[] = [
+                'label' => 'Cash (Rs)', 'unit' => 'Rs', 'before' => $cashBeforeSale,
+                'applied' => $cashAdvanceApplied, 'debit' => $cashSaleDebit, 'after' => $cashAfterSale,
+            ];
+        }
+        foreach (['gold' => 'Gold Fine', 'silver' => 'Silver Fine', 'other' => 'Other Fine'] as $metalKey => $metalLabel) {
+            $metalAfter = (float) ($advanceSummary[$metalKey] ?? 0);
+            $metalOut = (float) ($saleAdvanceUsage[$metalKey . '_used'] ?? 0);
+            $metalApplied = (float) ($adjustments[$metalKey] ?? 0);
+            $metalBefore = $metalAfter + $metalOut;
+            $metalSaleDebit = max(0, $metalOut - $metalApplied);
+            if (abs($metalBefore) > 0.000001 || $metalApplied > 0.000001 || $metalSaleDebit > 0.000001 || abs($metalAfter) > 0.000001) {
+                $settlementRows[] = [
+                    'label' => $metalLabel, 'unit' => 'g', 'before' => $metalBefore,
+                    'applied' => $metalApplied, 'debit' => $metalSaleDebit, 'after' => $metalAfter,
+                ];
+            }
+        }
+        $formatSettlementBalance = static function (float $amount, string $unit): string {
+            $value = $unit === 'Rs' ? number_format(abs($amount), 2) : number_format(abs($amount), 3);
+            return $unit . ' ' . $value . ($amount < -0.000001 ? ' Dr' : ' Cr');
+        };
         $silverOpening = (float)($saleAdvanceUsage['silver_opening'] ?? ($silverBalance + $silverUsed));
         $hasCustomerAccountActivity =
             abs($advCashRaw) > 0.000001 ||
@@ -326,7 +357,8 @@
         $previousMetalDebitTotal = $previousPendingSales->sum('metal_debit');
         $finalGrandAmount = $cashPayable + $previousPendingTotal;
         $finalGrandAmountType = $finalGrandAmount >= 0 ? 'DR' : 'CR';
-        $finalGrandFineDebit = $fineDebit + $previousMetalDebitTotal;
+        $netFineDebit = max(0, $fineDebit - ($fineBalanceAdjustmentEnabled ? $actualFineAdjusted : 0));
+        $finalGrandFineDebit = $netFineDebit + $previousMetalDebitTotal;
     @endphp
     <div class="grand-total">
         <table class="grand-total-grid">
@@ -347,26 +379,31 @@
             </tr>
         </table>
     </div>
-    @php
-        $adjustments = $settlementAdjustments ?? app(\App\Services\SaleSettlement::class)->adjustmentSummary($sale);
-        $actualFineAdjusted = $adjustments['gold'] + $adjustments['silver'] + $adjustments['other'];
-        $showAmountAdjustment = $fineBalanceAdjustmentEnabled && $cashAdvanceApplied > 0.000001;
-    @endphp
-    @if($showAmountAdjustment || ($fineBalanceAdjustmentEnabled && $actualFineAdjusted > 0.000001))
-    <table class="summary-grid" style="margin-top:0;">
-        @if($showAmountAdjustment)
-        <tr>
-            <td>Amount Balance Adjustment: Yes</td>
-            <td colspan="2"><strong>Cash Credit Applied:</strong> <span style="font-size:11px; font-weight:700; background:#eeeeee; padding:2px 3px;">Rs&nbsp;{{ number_format($cashAdvanceApplied, 2) }}</span></td>
-        </tr>
-        @endif
-        @if($actualFineAdjusted > 0.000001)
-        <tr>
-            <td>Metal Balance Adjustment: Yes</td>
-            <td><strong>Adjusted Fine Wt</strong></td>
-            <td class="text-right">{{ number_format($actualFineAdjusted, 3) }} g</td>
-        </tr>
-        @endif
+    @if(count($settlementRows))
+    <table class="summary-grid" style="margin-top:0; font-size:9px;">
+        <thead>
+            <tr>
+                <th colspan="5" style="text-align:left;">Customer Balance Settlement</th>
+            </tr>
+            <tr>
+                <th>Balance Type</th>
+                <th>Available Before Sale</th>
+                <th>Credit Applied</th>
+                <th>Sale Debit</th>
+                <th>Balance After Sale</th>
+            </tr>
+        </thead>
+        <tbody>
+            @foreach($settlementRows as $settlementRow)
+            <tr>
+                <td><strong>{{ $settlementRow['label'] }}</strong></td>
+                <td class="text-right">{{ $formatSettlementBalance((float) $settlementRow['before'], $settlementRow['unit']) }}</td>
+                <td class="text-right">{{ $settlementRow['unit'] }} {{ $settlementRow['unit'] === 'Rs' ? number_format($settlementRow['applied'], 2) : number_format($settlementRow['applied'], 3) }}</td>
+                <td class="text-right">{{ $settlementRow['unit'] }} {{ $settlementRow['unit'] === 'Rs' ? number_format($settlementRow['debit'], 2) : number_format($settlementRow['debit'], 3) }}</td>
+                <td class="text-right"><strong>{{ $formatSettlementBalance((float) $settlementRow['after'], $settlementRow['unit']) }}</strong></td>
+            </tr>
+            @endforeach
+        </tbody>
     </table>
     @endif
         <table class="summary-grid account-summary-grid" style="margin-top:0;">
@@ -382,7 +419,7 @@
                         <table class="metric-top">
                             <tr><td class="metric-label">Received</td><td class="metric-value">Rs&nbsp;{{ number_format($receivedAmount, 2) }}</td></tr>
                             <tr><td class="metric-label">Total Amount</td><td class="metric-value">Rs&nbsp;{{ number_format($cashPayable, 2) }}</td></tr>
-                            <tr><td class="metric-label">{{ $cashPayable - $effectiveReceived < 0 ? 'Credit Balance' : 'Pending Debit' }}</td><td class="metric-value">Rs&nbsp;{{ number_format(abs($cashPayable - $effectiveReceived), 2) }}</td></tr>
+                            <tr><td class="metric-label">{{ $pendingRaw < 0 ? 'Credit Balance' : 'Pending Debit' }}</td><td class="metric-value">Rs&nbsp;{{ number_format($pendingAmount, 2) }}</td></tr>
                         </table>
                     </div>
                 </td>

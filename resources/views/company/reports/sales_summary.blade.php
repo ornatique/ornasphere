@@ -35,6 +35,12 @@
                 </div>
             </div>
 
+            <div class="row g-3 mb-3" id="salesSummaryHighlights">
+                <div class="col-md-4"><div class="summary-highlight"><small>Customer scope</small><strong id="summary_customer_scope">All customers</strong></div></div>
+                <div class="col-md-4"><div class="summary-highlight"><small>Sales total after returns</small><strong>Rs <span id="summary_net_sales">0.00</span></strong></div></div>
+                <div class="col-md-4"><div class="summary-highlight"><small>Returned items / return amount</small><strong><span id="summary_returned_qty">0</span> pcs · Rs <span id="summary_return_amount">0.00</span></strong></div></div>
+            </div>
+
             <div class="row mb-3">
                 <div class="col-md-12">
                     <div class="custom-column-panel">
@@ -43,6 +49,8 @@
                             <label><input type="checkbox" class="report-column-toggle" value="voucher_no" checked disabled> Voucher No</label>
                             <label><input type="checkbox" class="report-column-toggle" value="date" checked> Date</label>
                             <label><input type="checkbox" class="report-column-toggle" value="customer" checked> Customer</label>
+                            <label><input type="checkbox" class="report-column-toggle" value="returned_qty" checked> Returned Qty</label>
+                            <label><input type="checkbox" class="report-column-toggle" value="return_amount" checked> Return Amount</label>
                             <label><input type="checkbox" class="report-column-toggle" value="qty_pcs" checked> Qty</label>
                             <label><input type="checkbox" class="report-column-toggle" value="gross_weight" checked> Gross Wt</label>
                             <label><input type="checkbox" class="report-column-toggle" value="other_weight"> Other Wt</label>
@@ -71,6 +79,8 @@
                             <th>Voucher No</th>
                             <th>Date</th>
                             <th>Customer Name</th>
+                            <th>Returned Qty</th>
+                            <th>Return Amount</th>
                             <th>Qty</th>
                             <th>Gross Wt</th>
                             <th>Other Wt</th>
@@ -94,6 +104,8 @@
                             <th>Total</th>
                             <th></th>
                             <th></th>
+                            <th id="t_returned_qty">0</th>
+                            <th id="t_return_amount">0.00</th>
                             <th id="t_qty_pcs">0</th>
                             <th id="t_gross_weight">0.000</th>
                             <th id="t_other_weight">0.000</th>
@@ -159,6 +171,18 @@
                         </tbody>
                     </table>
                 </div>
+                <div class="mt-4" id="returnedSaleItemsSection" style="display:none">
+                    <div class="d-flex justify-content-between align-items-center mb-2">
+                        <h6 class="mb-0">Returned items</h6>
+                        <strong><span id="modal_returned_qty">0</span> pcs · Rs <span id="modal_return_amount">0.00</span></strong>
+                    </div>
+                    <div class="table-responsive">
+                        <table class="table table-bordered mb-0">
+                            <thead><tr><th>#</th><th>Return voucher</th><th>Date</th><th>Label</th><th>Item</th><th>Qty</th><th>Return amount</th><th>Reason / Remarks</th></tr></thead>
+                            <tbody id="returnedSaleItemsRows"></tbody>
+                        </table>
+                    </div>
+                </div>
             </div>
         </div>
     </div>
@@ -173,6 +197,10 @@
         padding: 12px 14px;
         border-radius: 8px;
     }
+
+    .summary-highlight { min-height: 72px; padding: 12px 15px; border: 1px solid rgba(255,255,255,.1); border-radius: 8px; background: rgba(255,255,255,.035); display:flex; flex-direction:column; justify-content:center; gap:4px; }
+    .summary-highlight small { opacity:.75; }
+    .summary-highlight strong { font-size:1.08rem; }
 
     .custom-column-title {
         font-weight: 700;
@@ -345,21 +373,23 @@ $(function () {
         voucher_no: 1,
         date: 2,
         customer: 3,
-        qty_pcs: 4,
-        gross_weight: 5,
-        other_weight: 6,
-        net_weight: 7,
-        purity: 8,
-        waste_percent: 9,
-        fine_weight: 10,
-        metal_rate: 11,
-        metal_amount: 12,
-        labour_rate: 13,
-        labour_amount: 14,
-        other_amount: 15,
-        net_total: 16,
-        remarks: 17,
-        created_by: 18,
+        returned_qty: 4,
+        return_amount: 5,
+        qty_pcs: 6,
+        gross_weight: 7,
+        other_weight: 8,
+        net_weight: 9,
+        purity: 10,
+        waste_percent: 11,
+        fine_weight: 12,
+        metal_rate: 13,
+        metal_amount: 14,
+        labour_rate: 15,
+        labour_amount: 16,
+        other_amount: 17,
+        net_total: 18,
+        remarks: 19,
+        created_by: 20,
     };
 
     function selectedReportColumns() {
@@ -409,6 +439,13 @@ $(function () {
             $('#t_labour_amount').text(Number(totals.labour_amount ?? 0).toFixed(2));
             $('#t_other_amount').text(Number(totals.other_amount ?? 0).toFixed(2));
             $('#t_net_total').text(Number(totals.net_total ?? 0).toFixed(2));
+            $('#t_returned_qty').text((totals.returned_qty ?? 0).toString());
+            $('#t_return_amount').text(Number(totals.return_amount ?? 0).toFixed(2));
+            $('#summary_net_sales').text(Number(totals.net_total ?? 0).toFixed(2));
+            $('#summary_returned_qty').text(Number(totals.returned_qty ?? 0));
+            $('#summary_return_amount').text(Number(totals.return_amount ?? 0).toFixed(2));
+            const customerLabel = $('#customer_id option:selected').text().trim();
+            $('#summary_customer_scope').text($('#customer_id').val() ? customerLabel : 'All customers');
 
             const rowCount = Number(json.recordsFiltered ?? json.recordsTotal ?? 0);
             setExportButtonsEnabled(rowCount > 0);
@@ -426,6 +463,8 @@ $(function () {
             },
             { data: 'sale_date' },
             { data: 'customer_name', orderable: false, searchable: false },
+            { data: 'returned_qty', orderable: false, searchable: false },
+            { data: 'return_amount', orderable: false, searchable: false },
             { data: 'qty_pcs', orderable: false, searchable: false },
             { data: 'gross_weight', orderable: false, searchable: false },
             { data: 'other_weight', orderable: false, searchable: false },
@@ -515,6 +554,7 @@ $(function () {
 
     let activeSaleId = null;
     let activeDetailItems = [];
+    let activeReturnedItems = [];
 
     function escapeHtml(value) {
         return $('<div>').text(value ?? '').html();
@@ -627,6 +667,8 @@ $(function () {
                 const sale = res.sale || {};
                 const summary = res.summary || {};
                 const items = res.items || [];
+                const returnedItems = res.returned_items || [];
+                const returnSummary = res.return_summary || {};
 
                 $('#modal_voucher_no').text(sale.voucher_no || '-');
                 $('#modal_sale_date').text(sale.sale_date || '-');
@@ -641,8 +683,16 @@ $(function () {
                 $('#modal_labour_amount').text(summary.labour_amount || '0.00');
                 $('#modal_other_amount').text(summary.other_amount || '0.00');
                 $('#modal_total_amount').text(summary.total_amount || '0.00');
+                $('#modal_returned_qty').text(returnSummary.qty_pcs || 0);
+                $('#modal_return_amount').text(returnSummary.return_amount || '0.00');
+                $('#returnedSaleItemsSection').toggle(returnedItems.length > 0);
+                const returnedRows = returnedItems.map(function (item, index) {
+                    return `<tr><td>${index + 1}</td><td>${escapeHtml(item.return_voucher_no || '-')}</td><td>${escapeHtml(item.return_date || '-')}</td><td>${escapeHtml(item.label || '-')}</td><td>${escapeHtml(item.item_name || '-')}</td><td>${escapeHtml(item.qty_pcs || 0)}</td><td>${escapeHtml(item.total_amount || '0.00')}</td><td>${escapeHtml(item.remarks || '-')}</td></tr>`;
+                }).join('');
+                $('#returnedSaleItemsRows').html(returnedRows || '<tr><td colspan="8" class="text-center">No returned items</td></tr>');
 
                 activeDetailItems = items;
+                activeReturnedItems = returnedItems;
                 renderDetailsTable(filteredDetailItems());
             })
             .fail(function () {

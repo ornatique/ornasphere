@@ -132,6 +132,7 @@
                     <div class="copy">
                 <table style="width:100%;border-collapse:collapse"><tr><td style="width:40px"></td><td class="title">Jobwork Issue</td><td style="width:40px;text-align:right"><img src="{{ \App\Services\VoucherQr::dataUri('jobwork-issue', $row->id) }}" width="40" height="40" alt="Jobwork issue QR"></td></tr></table>
 
+                @if($row->source_receive_id)<div style="padding:4px"><strong>Source Receive:</strong> {{ $row->sourceReceive?->receive_no ?? '-' }}</div>@endif
                 <table class="meta-grid">
                     <tr>
                         <td><span class="kv">M/S</span> {{ strtoupper((string) ($row->jobWorker?->name ?? '-')) }}</td>

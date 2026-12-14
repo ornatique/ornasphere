@@ -463,11 +463,8 @@ class AdvanceVoucherWriter
         CategoryPerson::ensureCompanyDefaults($companyId);
 
         return Customer::query()
+            ->with('categoryPerson')
             ->where('company_id', $companyId)
-            ->where('is_active', 1)
-            ->whereHas('categoryPerson', function ($query) use ($companyId) {
-                $query->where('company_id', $companyId)
-                    ->whereIn(DB::raw('LOWER(TRIM(category_name))'), ['customer', 'party', 'bullion', 'supplier']);
-            });
+            ->where('is_active', 1);
     }
 }

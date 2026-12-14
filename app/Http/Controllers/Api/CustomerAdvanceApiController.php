@@ -31,7 +31,14 @@ class CustomerAdvanceApiController extends Controller
 
         $rows = $this->partyCustomersQuery((int) $company->id)
             ->orderBy('name')
-            ->get(['id', 'name', 'city', 'mobile_no']);
+            ->get(['id', 'name', 'city', 'mobile_no', 'category_person_id'])
+            ->map(function (Customer $customer) {
+                $categoryName = trim((string) optional($customer->categoryPerson)->category_name);
+                $customer->setAttribute('category_person_name', $categoryName !== '' ? $categoryName : null);
+                $customer->setAttribute('category_name', $categoryName !== '' ? $categoryName : null);
+                $customer->setAttribute('display_name', $customer->name . ($categoryName !== '' ? ' - ' . $categoryName : ''));
+                return $customer;
+            });
 
         return response()->json([
             'success' => true,
@@ -972,12 +979,9 @@ class CustomerAdvanceApiController extends Controller
         CategoryPerson::ensureCompanyDefaults($companyId);
 
         return Customer::query()
+            ->with('categoryPerson')
             ->where('company_id', $companyId)
-            ->where('is_active', 1)
-            ->whereHas('categoryPerson', function ($query) use ($companyId) {
-                $query->where('company_id', $companyId)
-                    ->whereIn(DB::raw('LOWER(TRIM(category_name))'), ['customer', 'party', 'bullion', 'supplier']);
-            });
+            ->where('is_active', 1);
     }
 
     private function voucherPayload(CustomerAdvanceVoucher $voucher, bool $withItems = false): array

@@ -68,7 +68,13 @@ class CustomerAdvanceController extends Controller
         $company = Company::where('slug', $slug)->firstOrFail();
         $companies = \App\Services\CompanyBranches::managementSelection($request, $company);
 
-        $customers = $companies->flatMap(fn ($branch) => $this->writer->advancePartiesQuery($branch->id)->orderBy('name')->get(['id','name'])->each(fn ($row) => $row->name .= ' - '.$branch->name));
+        $customers = $companies->flatMap(fn ($branch) => $this->writer->advancePartiesQuery($branch->id)
+            ->orderBy('name')
+            ->get(['id', 'name', 'category_person_id'])
+            ->each(function ($row) use ($branch) {
+                $category = trim((string) optional($row->categoryPerson)->category_name);
+                $row->name .= ($category !== '' ? ' - ' . $category : '') . ' - ' . $branch->name;
+            }));
 
         $vouchersQuery = CustomerAdvanceVoucher::with('customer')
             ->whereIn('company_id', $companies->keys())
@@ -419,12 +425,9 @@ class CustomerAdvanceController extends Controller
         CategoryPerson::ensureCompanyDefaults($companyId);
 
         return Customer::query()
+            ->with('categoryPerson')
             ->where('company_id', $companyId)
-            ->where('is_active', 1)
-            ->whereHas('categoryPerson', function ($query) use ($companyId) {
-                $query->where('company_id', $companyId)
-                    ->whereIn(DB::raw('LOWER(TRIM(category_name))'), ['customer', 'party']);
-            });
+            ->where('is_active', 1);
     }
 
     private function reconcileSaleSilverAdjustments(int $companyId, int $customerId): void

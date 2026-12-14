@@ -101,6 +101,8 @@ class ItemController extends Controller
                 Rule::unique('items', 'item_name')->where(fn($q) => $q->where('company_id', $companyId)),
             ],
             'item_code' => 'nullable|string|max:255',
+            'opening_balance_weight' => 'nullable|numeric|min:0|max:999999999999.999',
+            'opening_balance_side' => 'nullable|in:dr,cr',
             'metal' => 'nullable|string|max:100',
             'metal_formula' => 'nullable|string|max:100',
             'outward_carat' => 'nullable|numeric',
@@ -142,7 +144,7 @@ class ItemController extends Controller
             ], 404);
         }
 
-        $payload = $this->itemPayload($request, $companyId);
+        $payload = $this->itemPayload($request, $companyId, $item);
 
         $request->merge($payload);
         $request->validate([
@@ -155,6 +157,8 @@ class ItemController extends Controller
                     ->ignore($item->id),
             ],
             'item_code' => 'nullable|string|max:255',
+            'opening_balance_weight' => 'nullable|numeric|min:0|max:999999999999.999',
+            'opening_balance_side' => 'nullable|in:dr,cr',
             'metal' => 'nullable|string|max:100',
             'metal_formula' => 'nullable|string|max:100',
             'outward_carat' => 'nullable|numeric',
@@ -212,12 +216,21 @@ class ItemController extends Controller
         ]);
     }
 
-    private function itemPayload(Request $request, int $companyId): array
+    private function itemPayload(Request $request, int $companyId, ?Item $existingItem = null): array
     {
+        $openingBalanceWeight = $request->exists('opening_balance_weight')
+            ? $this->nullableDecimal($request->input('opening_balance_weight'))
+            : ($existingItem->opening_balance_weight ?? '0');
+        $openingBalanceSide = $request->exists('opening_balance_side')
+            ? strtolower(trim((string) $request->input('opening_balance_side')))
+            : strtolower((string) ($existingItem->opening_balance_side ?? 'cr'));
+
         return [
             'company_id' => $companyId,
             'item_name' => trim((string) $request->input('item_name')),
             'item_code' => $request->input('item_code'),
+            'opening_balance_weight' => $openingBalanceWeight ?? '0',
+            'opening_balance_side' => $openingBalanceSide !== '' ? $openingBalanceSide : 'cr',
             'metal' => $request->input('metal'),
             'metal_formula' => $request->input('metal_formula'),
             'outward_carat' => $this->nullableDecimal($request->input('outward_carat')),

@@ -130,5 +130,26 @@
             </tr>
         </tbody>
     </table>
+
+    @if(isset($returned_items) && count($returned_items))
+        <h3 style="margin-top:12px;">Returned Items — {{ $return_summary['qty_pcs'] ?? 0 }} pcs, Rs {{ $return_summary['return_amount'] ?? '0.00' }}</h3>
+        <table>
+            <thead><tr><th>#</th><th>Return Voucher</th><th>Return Date</th><th>Label</th><th>Item</th><th>Qty</th><th>Return Amount</th><th>Reason / Remarks</th></tr></thead>
+            <tbody>
+                @foreach($returned_items as $item)
+                    <tr>
+                        <td>{{ $loop->iteration }}</td>
+                        <td>{{ $item['return_voucher_no'] ?? '-' }}</td>
+                        <td>{{ $item['return_date'] ?? '-' }}</td>
+                        <td>{{ $item['label'] ?? '-' }}</td>
+                        <td>{{ $item['item_name'] ?? '-' }}</td>
+                        <td>{{ $item['qty_pcs'] ?? 0 }}</td>
+                        <td>{{ $item['total_amount'] ?? '0.00' }}</td>
+                        <td>{{ $item['remarks'] ?? '-' }}</td>
+                    </tr>
+                @endforeach
+            </tbody>
+        </table>
+    @endif
 </body>
 </html>

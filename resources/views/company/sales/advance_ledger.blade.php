@@ -12,12 +12,12 @@
             @if(\Illuminate\Support\Facades\Route::has('company.orders.show') && isset($linkedOrder))<div class="alert alert-info">Linked order: <a href="{{ route('company.orders.show', [$company->slug, $linkedOrder->id]) }}">{{ $linkedOrder->number }}</a>. The voucher customer must match this order.</div>@endif
             <form class="row g-3 mb-3 align-items-end" id="customerLoadForm">
                 <div class="col-md-4">
-                    <label>Party (Active Customer)</label>
+                    <label>Party (Active Person)</label>
                     <select name="customer_id" id="customer_id" class="form-select searchable-party-select">
                         <option value="">Select Party</option>
                         @foreach($customers as $c)
                             <option value="{{ $c->id }}" {{ (int)$selectedCustomerId === (int)$c->id ? 'selected' : '' }}>
-                                {{ $c->name }}
+                                {{ $c->name }}{{ $c->categoryPerson ? ' - '.$c->categoryPerson->category_name : '' }}
                             </option>
                         @endforeach
                     </select>
@@ -65,9 +65,9 @@
                 <div class="alert alert-danger" role="alert">{{ $errors->first() }}</div>
             @endif
             @unless($editing)
-            <div class="d-flex flex-wrap gap-2 mb-4" role="tablist" aria-label="Transaction type">
-                <button type="button" class="btn btn-outline-primary" id="return-items-tab" role="tab" aria-controls="sold-return-panel" aria-selected="false" tabindex="-1">Return Sold Items</button>
-                <button type="button" class="btn btn-primary" id="receive-purchase-tab" role="tab" aria-controls="receive-purchase-panel" aria-selected="true">Receive / Purchase</button>
+            <div class="advance-entry-mode-switch mb-4" role="tablist" aria-label="Transaction type">
+                <button type="button" class="btn btn-outline-primary" id="return-items-tab" role="tab" aria-controls="sold-return-panel" aria-selected="false" tabindex="-1"><i class="fas fa-undo-alt" aria-hidden="true"></i><span>Return Sold Items</span></button>
+                <button type="button" class="btn btn-primary" id="receive-purchase-tab" role="tab" aria-controls="receive-purchase-panel" aria-selected="true"><i class="fas fa-box-open" aria-hidden="true"></i><span>Receive / Purchase</span></button>
             </div>
             @include('company.sales.partials.sold_returns')
             @endunless
@@ -89,7 +89,7 @@
                     <select name="customer_id" id="entry_customer_id" class="form-select searchable-party-select" required>
                         <option value="">Select Party</option>
                         @foreach($customers as $c)
-                            <option value="{{ $c->id }}" {{ (int)$selectedCustomerId === (int)$c->id ? 'selected' : '' }}>{{ $c->name }}</option>
+                            <option value="{{ $c->id }}" {{ (int)$selectedCustomerId === (int)$c->id ? 'selected' : '' }}>{{ $c->name }}{{ $c->categoryPerson ? ' - '.$c->categoryPerson->category_name : '' }}</option>
                         @endforeach
                     </select>
                 </div>
